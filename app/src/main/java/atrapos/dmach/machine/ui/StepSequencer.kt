@@ -1,6 +1,7 @@
 package atrapos.dmach.machine.ui
 
 import android.os.SystemClock
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +60,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import atrapos.dmach.BuildConfig
 import atrapos.dmach.data.Patch.Companion.CHANNELS
 import atrapos.dmach.data.Patch.Companion.PAGE_STEPS
 import atrapos.dmach.data.Patch.Companion.STEPS
@@ -226,6 +228,13 @@ internal fun StepSequencer(
             val elapsed = android.os.SystemClock.uptimeMillis() - diagnosticCompositionStart
             StartupDiagnostics.event("sequencer.compose.commit elapsedMs=$elapsed")
         }
+    }
+    // PERF-19c compares grid drawing in one Debug APK without changing the shared playhead.
+    val staticHighlight = if (BuildConfig.DEBUG) {
+        val activity = LocalActivity.current
+        remember(activity) { activity?.intent?.getBooleanExtra("dmach.staticGridHighlight", false) == true }
+    } else {
+        false
     }
     val firstDiagnosticDraw = remember { if (StartupDiagnostics.enabled) AtomicBoolean(false) else null }
     val currentExpression = rememberUpdatedState(expression)
@@ -526,6 +535,15 @@ internal fun StepSequencer(
                 val wheelDim by remember(wheel, step) {
                     derivedStateOf(structuralEqualityPolicy()) { wheel?.dimAmount(step, wheelClock.value) ?: 0f }
                 }
+                val columnLeft = drawableSteps[column].offset.x.toInt().toFloat()
+                fun DrawScope.drawFaces(mask: Int, active: Boolean, glow: Float) {
+                    translate(-columnLeft, 0f) {
+                        drawStepColumn(
+                            drawableSteps, column, mask, active, glow, selectedStepChannel, selectedStep,
+                            stepSize, faceSize, stepOutline, highlight, wheel, wheelDim
+                        )
+                    }
+                }
                 Layout(
                     content = {
                         repeat(CHANNELS) { row ->
@@ -555,19 +573,24 @@ internal fun StepSequencer(
                             )
                         }
                     },
-                    modifier = Modifier.graphicsLayer().drawBehind {
-                        val mask = activeChannels?.value ?: 0
-                        // Only columns with an active lane subscribe to frame-by-frame glow.
-                        val glow = if (mask != 0 && playhead != null) playhead.glow else 0f
-                        val columnLeft = drawableSteps[column].offset.x.toInt()
-                        translate(-columnLeft.toFloat(), 0f) {
-                            drawStepColumn(
-                                drawableSteps, column, mask, glow, selectedStepChannel, selectedStep,
-                                keyboardTarget,
-                                stepSize, faceSize, stepOutline, notePaint, highlight, wheel, wheelDim
-                            )
+                    modifier = Modifier
+                        .graphicsLayer()
+                        .drawWithContent {
+                            // Keep outlines and labels in the column layer across fade frames.
+                            drawFaces(activeChannels?.value ?: 0, active = false, glow = 0f)
+                            drawContent()
+                            translate(-columnLeft, 0f) {
+                                drawStepLabels(drawableSteps, column, keyboardTarget, stepSize, faceSize, notePaint)
+                            }
                         }
-                    }
+                        .graphicsLayer()
+                        .drawBehind {
+                            val mask = activeChannels?.value ?: 0
+                            if (mask != 0 && playhead != null) {
+                                // Static cells follow the lane mask without subscribing to fade frames.
+                                drawFaces(mask, active = true, glow = if (staticHighlight) 1f else playhead.glow)
+                            }
+                        }
                 ) { lanes, limits ->
                     val height = limits.maxHeight
                     val width = limits.maxWidth
@@ -857,14 +880,13 @@ private fun DrawScope.drawStepColumn(
     drawableSteps: List<DrawableStep>,
     column: Int,
     activeChannels: Int,
-    frameGlow: Float,
+    active: Boolean,
+    glow: Float,
     selectedStepChannel: Int,
     selectedStep: Int,
-    keyboardTarget: ArmedStep?,
     stepSize: Size,
     faceSize: Size,
     stepOutline: Path,
-    notePaint: android.graphics.Paint,
     highlight: Color,
     wheel: TrackLengthPreview?,
     wheelDim: Float
@@ -873,7 +895,13 @@ private fun DrawScope.drawStepColumn(
     val borderWidth = 1.dp.toPx()
     for (row in 0 until CHANNELS) {
         val cell = drawableSteps[row * PAGE_STEPS + column]
-        val glow = if (activeChannels and (1 shl cell.channel) != 0) frameGlow else 0f
+        val isActive = activeChannels and (1 shl cell.channel) != 0
+        if (active && !isActive) continue
+        val center = cell.offset + stepSize.center
+        if (!active) {
+            translate(center.x, center.y) { drawPath(stepOutline, Color.Black) }
+            if (isActive) continue
+        }
         val color = if (wheel != null && wheel.channel == cell.channel && cell.enabled) {
             val base = lerp(cell.baseColor, Color.Black, .55f * wheelDim)
             lerp(base, highlight, glow * if (cell.checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS)
@@ -883,10 +911,8 @@ private fun DrawScope.drawStepColumn(
             cell.color
         }
         val selected = cell.channel == selectedStepChannel && cell.step == selectedStep && cell.checked
-        val center = cell.offset + stepSize.center
         val inset = if (selected) 4f * borderWidth else 2f * borderWidth
         translate(center.x, center.y) {
-            drawPath(stepOutline, Color.Black)
             val edgeColor = if (glow > 0f) lerp(color, highlight, glow * if (cell.checked) 1f else .65f) else color
             scale(
                 (1f - inset / faceSize.width).coerceAtLeast(0f),
@@ -906,8 +932,24 @@ private fun DrawScope.drawStepColumn(
                 }
             }
         }
+    }
+}
+
+private fun DrawScope.drawStepLabels(
+    drawableSteps: List<DrawableStep>,
+    column: Int,
+    keyboardTarget: ArmedStep?,
+    stepSize: Size,
+    faceSize: Size,
+    notePaint: android.graphics.Paint
+) {
+    if (faceSize.minDimension <= 0f) return
+    val borderWidth = 1.dp.toPx()
+    for (row in 0 until CHANNELS) {
+        val cell = drawableSteps[row * PAGE_STEPS + column]
         val armed = keyboardTarget != null && cell.channel == keyboardTarget.channel && cell.step == keyboardTarget.step
         if (armed && cell.checked && cell.enabled) {
+            val center = cell.offset + stepSize.center
             // Keep the keyboard target visible independently of the selection outline.
             val y = center.y + faceSize.height * .34f
             val halfWidth = faceSize.width * .2f

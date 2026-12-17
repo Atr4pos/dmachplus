@@ -15,6 +15,41 @@ import org.robolectric.annotation.Config
 @Config(sdk = [Build.VERSION_CODES.P])
 class SequencerPlayheadTests {
     @Test
+    fun triggerMaskChangesInvalidateOnlyLampsWhoseBitChanged() {
+        val playhead = SequencerPlayhead()
+        val triggers = List(CHANNELS) { playhead.observeLaneTrigger(it) }
+        val invalidated = mutableSetOf<Int>()
+        val onChanged: (Int) -> Unit = { invalidated.add(it) }
+        val observer = SnapshotStateObserver { callback -> callback() }
+        fun observeLamps() {
+            triggers.forEachIndexed { channel, trigger ->
+                observer.observeReads(channel, onChanged) {
+                    if (trigger.value) playhead.glow
+                }
+            }
+            invalidated.clear()
+        }
+        Snapshot.sendApplyNotifications()
+        observer.start()
+        try {
+            observeLamps()
+            Snapshot.withMutableSnapshot { playhead.triggeredLanes = 0b10000001 }
+            assertThat(invalidated).containsExactly(0, 7)
+            observeLamps()
+            Snapshot.withMutableSnapshot { playhead.triggeredLanes = 0b10000100 }
+            assertThat(invalidated).containsExactly(0, 2)
+            observeLamps()
+            Snapshot.withMutableSnapshot { playhead.glow = .5f }
+            assertThat(invalidated).containsExactly(2, 7)
+            observeLamps()
+            Snapshot.withMutableSnapshot { playhead.triggeredLanes = 0 }
+            assertThat(invalidated).containsExactly(2, 7)
+        } finally {
+            observer.stop()
+        }
+    }
+
+    @Test
     fun visibleColumnsMatchPerLaneGlowAcrossPagesAndTrackLengths() {
         val playhead = SequencerPlayhead()
         val lengths = listOf(1, 15, 16, 17, 37, 64)

@@ -86,8 +86,8 @@ Java_net_simno_kortholt_KortholtPlayer_nativeMarkPlay(JNIEnv *, jobject) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_net_simno_kortholt_KortholtPlayer_nativeTiming(JNIEnv *env, jobject) {
-    return env->NewStringUTF(callback_trace::dump().c_str());
+Java_net_simno_kortholt_KortholtPlayer_nativeTiming(JNIEnv *env, jobject, jint phase, jint page) {
+    return env->NewStringUTF(callback_trace::dump(phase, page).c_str());
 }
 
 #endif
@@ -100,7 +100,8 @@ Java_net_simno_kortholt_KortholtPlayer_nativeCreateKortholt(JNIEnv *, jobject, j
 
 JNIEXPORT jboolean JNICALL
 Java_net_simno_kortholt_KortholtPlayer_nativeOpenKortholt(
-        JNIEnv *env, jobject, jlong handle, jintArray jCpuIds, jint errorFd, jboolean stems, jint patchRate
+        JNIEnv *env, jobject, jlong handle, jintArray jCpuIds, jint errorFd, jboolean stems, jint patchRate,
+        jboolean foregroundReturn
 ) try {
     auto errors = errorFd >= 0 ? std::make_shared<StreamErrors>(errorFd) : nullptr;
     if (env->ExceptionCheck() || (errors && !errors->valid())) return JNI_FALSE;
@@ -109,7 +110,7 @@ Java_net_simno_kortholt_KortholtPlayer_nativeOpenKortholt(
 #ifdef DMACH_AUDIO_TRACE
     if (errors) callback_trace::mark(false);
 #endif
-    return reinterpret_cast<Kortholt *>(handle)->open(std::move(ids), errors, stems, patchRate);
+    return reinterpret_cast<Kortholt *>(handle)->open(std::move(ids), errors, stems, patchRate, foregroundReturn);
 } catch (const std::exception &) {
     return JNI_FALSE;
 }

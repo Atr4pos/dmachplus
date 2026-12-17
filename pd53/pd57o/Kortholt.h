@@ -11,7 +11,7 @@ public:
     explicit Kortholt(bool live);
     bool close();
     bool open(std::vector<int> cpuIds, std::shared_ptr<oboe::AudioStreamErrorCallback> errors,
-              bool stems, int32_t patchRate);
+              bool stems, int32_t patchRate, bool foregroundReturn);
     int32_t rate() const { return streamRate; }
     bool saveWaveFile(const char *fileName, int64_t frames, const char *startBang,
                       const char *stopBang, const std::function<bool()> &cancelled);

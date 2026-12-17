@@ -31,9 +31,11 @@ Live mode transforms your presets into live performance instruments
     Live mode with ratchets, randomizers and real time recording for jamming/live performance (improve this section also with a better description of the live mode)
 
 
-## Install a development build
+## Install DMach+
 
-You’ll need a phone or tablet running Android 9 or later. Until a public release is available, you can build the Debug APK from source.
+You’ll need a phone or tablet running Android 9 or later. Download the APK from [GitHub Releases](https://github.com/Atr4pos/dmachplus/releases) and open it on your device. Each release includes a SHA-256 checksum.
+
+## Build from source
 
 Install Eclipse Temurin JDK 21, Android SDK Platform 36, NDK 28.1.13356709 and CMake 3.22.1. Set `ANDROID_HOME` to the SDK directory. Make Python 3 available as `python` on your PATH. The Windows development environment uses Python 3.13.
 

@@ -8,6 +8,72 @@ import kotlinx.coroutines.launch
 
 private const val PERFORMANCE_HOLD_MILLIS = 150L
 
+internal class LiveSwitchHold {
+    var width = 0
+    var start: (() -> (() -> Unit))? = null
+    private var owner: Long? = null
+    private var release: (() -> Unit)? = null
+
+    fun owns(id: Long) = owner == id
+
+    fun press(id: Long): Boolean {
+        val down = start ?: return false
+        if (owner != null) return false
+        owner = id
+        release = down()
+        return true
+    }
+
+    fun cancel() {
+        owner = null
+        val stop = release
+        release = null
+        stop?.invoke()
+    }
+}
+
+internal class LiveSwitchPair {
+    val roll = LiveSwitchHold()
+    val random = LiveSwitchHold()
+
+    // x starts at the outer edge of the ROLL margin. Only a new down can choose a switch.
+    fun contact(
+        id: Long,
+        wasPressed: Boolean,
+        pressed: Boolean,
+        consumed: Boolean,
+        x: Float,
+        y: Float,
+        height: Int,
+        inset: Int,
+        gap: Int,
+        slop: Float
+    ): Boolean {
+        val split = inset + roll.width + gap / 2f
+        val end = inset + roll.width + gap + random.width
+        val owner = when {
+            roll.owns(id) -> roll
+            random.owns(id) -> random
+            else -> null
+        }
+        if (owner != null) {
+            val left = if (owner === roll) 0f else split
+            val right = if (owner === roll) split else end.toFloat()
+            val outside = x < left - slop || x > right + slop || y < -slop || y > height + slop
+            if (!pressed || consumed || outside) owner.cancel()
+            return !consumed
+        }
+        if (consumed || wasPressed || !pressed || roll.width == 0 || random.width == 0) return false
+        if (x < 0f || x >= end || y < 0f || y >= height) return false
+        return (if (x < split) roll else random).press(id)
+    }
+
+    fun cancel() {
+        roll.cancel()
+        random.cancel()
+    }
+}
+
 internal class LivePerformanceGesture(
     private val scope: CoroutineScope,
     private val dispatch: (RatchetCommand) -> Unit

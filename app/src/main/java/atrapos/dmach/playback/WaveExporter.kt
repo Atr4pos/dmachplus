@@ -32,6 +32,24 @@ data class RenderSnapshot(
     val revision: Long = 0L
 )
 
+// Keep stage measurements off the audio thread. Service stages are nested in the client render interval.
+internal class ExportTiming {
+    private val start = System.nanoTime()
+    private var last = start
+    private val stages = StringBuilder()
+
+    fun mark(stage: String) {
+        val now = System.nanoTime()
+        stages.append(" ").append(stage).append("Us=").append((now - last) / 1000)
+        last = now
+    }
+
+    fun report(operation: String, file: File) {
+        val total = (last - start) / 1000
+        Logger.getLogger("DMachExport").info("wav4 $operation id=${file.name.hashCode()} totalUs=$total$stages")
+    }
+}
+
 internal data class RemoteWave(
     val frames: Long,
     val echoPending: Boolean
@@ -147,6 +165,7 @@ class WaveExporter(
         beforeRender: suspend () -> Unit
     ): RenderedWave? {
         check(isExporting.compareAndSet(false, true)) { "Export already in progress" }
+        val timing = if (BuildConfig.EXPORT_DIAGNOSTICS) ExportTiming() else null
         var rendered: File? = null
         var converted: File? = null
         var limiterTrace: File? = null
@@ -171,6 +190,7 @@ class WaveExporter(
             // subsequent resumes see isExporting and cannot restart the stream.
             check(expected == null || isCurrent(expected))
             beforeRender()
+            timing?.mark("stop")
             val isolated = kortholt as? IsolatedWavePlayer
             val stems = quality == ExportQuality.STEMS
             check(!stems || isolated != null)
@@ -223,6 +243,7 @@ class WaveExporter(
                 controls.setEffectBypass(state.bypass)
                 batch.sendList("dmach-performance", 15, 1)
                 batch.sendBang("dmach-fx")
+                timing?.mark("prepare")
                 val remote = isolated.renderIsolated(outputFile, batch, totalSteps, tempo.value, tails, quality)
                 if (tails) {
                     renderEcho = controls.modalEchoWindowSeconds(tempo.value)
@@ -240,6 +261,7 @@ class WaveExporter(
                 )
                 null
             }
+            timing?.mark("render")
             val layout = outputFile.finalizeWaveHeader()
             if (renderedPatternFrames != null) {
                 layout.requireStereo24()
@@ -271,6 +293,7 @@ class WaveExporter(
                 val keptFrames = (outputFile.length() - layout.dataOffset) / layout.blockAlign
                 RandomAccessFile(trace, "rw").use { it.setLength(keptFrames * frameBytes) }
             }
+            timing?.mark("finalize")
             val file = if (stems) {
                 File.createTempFile(prefix, ".zip", dir).also {
                     converted = it
@@ -287,6 +310,7 @@ class WaveExporter(
             } else {
                 outputFile
             }
+            timing?.mark(if (stems) "zip" else "convert")
             if (file != outputFile) {
                 limiterTrace?.let { trace ->
                     val target = File(dir, "${file.name}.limiter.f32")
@@ -297,6 +321,12 @@ class WaveExporter(
             check(expected == null || isCurrent(expected))
             currentCoroutineContext().ensureActive()
             result = RenderedWave(file, tailLimitReached, expected)
+            timing?.mark("validate")
+            timing?.report(
+                "export quality=$quality bpm=${tempo.value} steps=$totalSteps tails=$tails " +
+                    "renderId=${outputFile.name.hashCode()}",
+                file
+            )
         } catch (cancelled: CancellationException) {
             failure = cancelled
             throw cancelled

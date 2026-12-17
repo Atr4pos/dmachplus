@@ -42,6 +42,10 @@ class SequencerPlayhead {
         return ((lanePositions ushr (6 * channel)) and 63L).toInt()
     }
 
+    internal fun observeLaneTrigger(channel: Int) = derivedStateOf(structuralEqualityPolicy()) {
+        triggeredLanes and (1 shl channel) != 0
+    }
+
     internal fun observeColumnChannels(columnStep: Int, length: Int) = derivedStateOf(structuralEqualityPolicy()) {
         if (step < 0 || columnStep >= length) return@derivedStateOf 0
         var lanes = lanePositions

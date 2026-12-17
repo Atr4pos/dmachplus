@@ -6,6 +6,71 @@
 #include "WaveRender.h"
 #include "Kortholt.h"
 
+#ifdef DMACH_AUDIO_TRACE
+#include <time.h>
+
+// Bind Oboe's existing tuner before starting the stream. Its constructor resets
+// the target to two bursts, so apply the temporary reserve after that reset.
+void LatencyTuningCallback::useStream(std::shared_ptr<oboe::AudioStream> stream) {
+    mStream = stream.get();
+    mLatencyTuner = std::make_unique<oboe::LatencyTuner>(*mStream);
+}
+
+namespace {
+class ReturnCallback final : public LatencyTuningCallback {
+    static constexpr int burst = 240;
+    static constexpr int64_t second = 1000000000LL;
+    static constexpr int64_t burstNs = 5000000;
+    int target = 0;
+    int64_t first = 0, safeSince = 0, previous = 0;
+
+    static int64_t now() {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return int64_t(ts.tv_sec) * second + ts.tv_nsec;
+    }
+
+public:
+    void prepare(const std::shared_ptr<oboe::AudioStream> &stream) {
+        if (stream->getAudioApi() != oboe::AudioApi::AAudio ||
+            stream->getDirection() != oboe::Direction::Output ||
+            stream->getSampleRate() != 48000 || stream->getFramesPerBurst() != burst ||
+            stream->getBufferCapacityInFrames() < 4 * burst) return;
+        useStream(stream);
+        auto size = stream->setBufferSizeInFrames(4 * burst);
+        if (size && size.value() == 4 * burst) target = size.value();
+    }
+
+    oboe::DataCallbackResult onAudioReady(oboe::AudioStream *stream, void *data, int32_t frames) override {
+        if (!target) return LatencyTuningCallback::onAudioReady(stream, data, frames);
+        const auto start = now();
+        const auto result = LatencyTuningCallback::onAudioReady(stream, data, frames);
+        if (!first) first = start;
+
+        // Leave one burst free at the proposed smaller size. Require two
+        // continuous seconds of headroom after a slow render or a size change.
+        const int next = target - burst;
+        const auto limit = (next / burst - 1) * burstNs;
+        if (start - previous > second / 10 || now() - start > limit) safeSince = 0;
+        else if (!safeSince) safeSince = start;
+        previous = start;
+        if (!safeSince || start - first < 4 * second || start - safeSince < 2 * second) return result;
+
+        // Never undo a tuner increase. Stop trying if the device refuses or
+        // rounds the request. Oboe keeps monitoring xruns after recovery.
+        target = 0;
+        const auto xruns = stream->getXRunCount();
+        if (xruns && xruns.value() == 0 && stream->getBufferSizeInFrames() == next + burst) {
+            const auto size = stream->setBufferSizeInFrames(next);
+            if (size && size.value() == next && next > 2 * burst) target = next;
+        }
+        safeSince = 0;
+        return result;
+    }
+};
+} // namespace
+#endif
+
 const int32_t DEFAULT_TICKS_FOR_STREAM = 8;
 const int32_t DEFAULT_TICKS = 16;
 
@@ -32,11 +97,16 @@ bool Kortholt::close() {
 }
 
 bool Kortholt::open(std::vector<int> cpuIds,
-                    std::shared_ptr<oboe::AudioStreamErrorCallback> errors, bool stems, int32_t patchRate) {
+                    std::shared_ptr<oboe::AudioStreamErrorCallback> errors, bool stems, int32_t patchRate,
+                    bool foregroundReturn) {
     if (stems && errors) return false;
     stemExport = stems;
     oboe::AudioStreamBuilder builder;
+#ifdef DMACH_AUDIO_TRACE
+    auto data = std::make_shared<ReturnCallback>();
+#else
     auto data = std::make_shared<LatencyTuningCallback>();
+#endif
     if (errors) {
         // Keep the 64-frame audio/trim delay and limiter history on one clock.
         // Oboe negotiates the device rate and converts after Pd only if needed.
@@ -73,6 +143,9 @@ bool Kortholt::open(std::vector<int> cpuIds,
         return close();
     }
     stream->setBufferSizeInFrames(bufferSize);
+#ifdef DMACH_AUDIO_TRACE
+    if (foregroundReturn) data->prepare(stream);
+#endif
     started = stream->start() == oboe::Result::OK;
     return started;
 }

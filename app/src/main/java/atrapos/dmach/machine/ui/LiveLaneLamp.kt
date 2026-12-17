@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import kotlinx.coroutines.delay
 
@@ -43,21 +44,28 @@ internal fun LiveLaneLamp(
         }
     }
 
+    val triggered by remember(playhead, channel) { playhead.observeLaneTrigger(channel) }
     val colors = MaterialTheme.colorScheme
-    Canvas(modifier) {
-        val programmed = if (playhead.triggeredLanes and (1 shl channel) != 0) playhead.glow else 0f
-        val glow = if (auditioning) 1f else maxOf(programmed, playhead.ratchetGlow[channel].floatValue)
+    Canvas(modifier.graphicsLayer()) {
         val radius = size.minDimension / 2f
         val flash = triggerFlash.value
-        val green = Color(0xFF39FF65)
-        val ring = if (selected) colors.primary else colors.outline
-        drawCircle(if (flash > 0f) lerp(colors.surfaceVariant, green, flash) else ring, radius)
-        drawCircle(colors.surface, radius * .78f)
-        val lamp = if (flash > 0f) {
-            lerp(colors.surfaceVariant, green, flash)
+        val ring: Color
+        val lamp: Color
+        if (flash > 0f) {
+            ring = lerp(colors.surfaceVariant, Color(0xFF39FF65), flash)
+            lamp = ring
         } else {
-            lerp(colors.surfaceVariant, colors.primary, glow)
+            ring = if (selected) colors.primary else colors.outline
+            val glow = if (auditioning) {
+                1f
+            } else {
+                val programmed = if (triggered) playhead.glow else 0f
+                maxOf(programmed, playhead.ratchetGlow[channel].floatValue)
+            }
+            lamp = lerp(colors.surfaceVariant, colors.primary, glow)
         }
+        drawCircle(ring, radius)
+        drawCircle(colors.surface, radius * .78f)
         drawCircle(lamp, radius * .58f)
     }
 }

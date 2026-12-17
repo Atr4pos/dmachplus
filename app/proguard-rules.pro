@@ -1,5 +1,5 @@
 # Kotlin
--keep class kotlin.** { *; }
+
 -keep class kotlin.Metadata { *; }
 -dontwarn kotlin.**
 -keepclassmembers class **$WhenMappings {

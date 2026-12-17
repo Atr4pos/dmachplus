@@ -157,29 +157,36 @@ internal class KortholtPlayer(
         }.isSuccess
     }
 
-    override suspend fun startStream() = startStream {}
+    override suspend fun startStream() = startStream(false) {}
 
-    override suspend fun startStream(errors: suspend (Int) -> Unit) = withContext(dispatcher) {
+    override suspend fun startStream(
+        foregroundReturn: Boolean,
+        errors: suspend (Int) -> Unit
+    ) = withContext(dispatcher) {
         runCatching {
             releaseStream()
             setDefaultStreamValues()
-            create(errors)
+            create(errors, foregroundReturn = foregroundReturn)
         }.isSuccess
     }
 
-    private fun create(errors: (suspend (Int) -> Unit)?, stems: Boolean = false): Long {
+    private fun create(
+        errors: (suspend (Int) -> Unit)?,
+        stems: Boolean = false,
+        foregroundReturn: Boolean = false
+    ): Long {
         check(initialized && kortholtHandle.get() == NOT_SET)
         val handle = nativeCreateKortholt(errors != null)
         check(handle != NOT_SET && handle != 0L)
         // Retain ownership even if opening fails part way through starting the stream.
         kortholtHandle.set(handle)
         if (errors == null) {
-            check(nativeOpenKortholt(handle, null, -1, stems, 0))
+            check(nativeOpenKortholt(handle, null, -1, stems, 0, false))
         } else {
             val (reader, writer) = ParcelFileDescriptor.createSocketPair()
             errorReader.set(reader)
             writer.use {
-                check(nativeOpenKortholt(handle, getExclusiveCores(), it.fd, stems, livePatchRate))
+                check(nativeOpenKortholt(handle, getExclusiveCores(), it.fd, stems, livePatchRate, foregroundReturn))
                 livePatchRate = nativeStreamRate(handle)
             }
             // One blocking read per live stream. Release closes the reader, even
@@ -231,9 +238,10 @@ internal class KortholtPlayer(
         check(pdBase.sendBang(receiver) == 0) { "Pd bang failed for $receiver" }
     }
 
-    override fun timing(): String = if (BuildConfig.DEBUG && initialized) nativeTiming() else ""
+    override fun timing(phase: Int, page: Int): String =
+        if (BuildConfig.DEBUG && initialized) nativeTiming(phase, page) else ""
 
-    private external fun nativeTiming(): String
+    private external fun nativeTiming(phase: Int, page: Int): String
     private external fun nativeMarkPlay()
 
     override fun sendFloat(receiver: String, x: Float) {
@@ -341,7 +349,8 @@ internal class KortholtPlayer(
         cpuIds: IntArray?,
         errorFd: Int,
         stems: Boolean,
-        patchRate: Int
+        patchRate: Int,
+        foregroundReturn: Boolean
     ): Boolean
     private external fun nativeDeleteKortholt(kortholtHandle: Long): Boolean
     private external fun nativeSetDefaultStreamValues(sampleRate: Int, framesPerBurst: Int)

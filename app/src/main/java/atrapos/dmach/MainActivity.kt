@@ -36,8 +36,15 @@ class MainActivity : ComponentActivity() {
 
     override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
         val command = args?.singleOrNull()
-        if (BuildConfig.DEBUG && command == "dmach-audio-timing") {
-            writer.print(playbackController.audioTiming())
+        if (BuildConfig.DEBUG && args != null && args.firstOrNull() == "dmach-audio-timing") {
+            // Some Android versions time out while formatting a whole multi-stream dump.
+            if (args.size == 1) {
+                writer.print(playbackController.audioTiming())
+            } else {
+                val phase = args.getOrNull(1)?.toIntOrNull() ?: return
+                val page = args.getOrNull(2)?.toIntOrNull() ?: return
+                if (phase >= 0 && page >= 0) writer.print(playbackController.audioTiming(phase, page))
+            }
         } else if (BuildConfig.DEBUG && (command == "dmach-begin" || command == "dmach-end")) {
             dumpBenchmark(writer, command == "dmach-begin", benchmarkState?.invoke())
         } else {

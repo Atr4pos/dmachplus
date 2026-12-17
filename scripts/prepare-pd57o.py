@@ -184,12 +184,21 @@ def prepare_inputs(archives, output, stack):
     replace(aaudio, b"DataCallbackResult AudioStreamAAudio::callOnAudioReady(AAudioStream * /*stream*/,",
             b'''extern "C" bool dmachBeginCallback(int, int);
 extern "C" void dmachEndCallback(int);
+extern "C" void dmachQueue(int, int64_t, int64_t, int, int, int);
 DataCallbackResult AudioStreamAAudio::callOnAudioReady(AAudioStream *stream,''')
     replace(aaudio, b"DataCallbackResult result = fireDataCallback(audioData, numFrames);",
             b'''
 #ifdef DMACH_AUDIO_TRACE
     const bool measuring = dmachBeginCallback(numFrames, getSampleRate());
+    auto queue = [&](int edge) {
+        const auto written = mLibLoader->stream_getFramesWritten(stream);
+        const auto read = mLibLoader->stream_getFramesRead(stream);
+        dmachQueue(edge, written, read, mLibLoader->stream_getBufferSize(stream),
+                   mLibLoader->stream_getBufferCapacity(stream), mLibLoader->stream_getFramesPerBurst(stream));
+    };
+    if (measuring) queue(0);
     DataCallbackResult result = fireDataCallback(audioData, numFrames);
+    if (measuring) queue(1);
     if (measuring) dmachEndCallback(mLibLoader->stream_getXRunCount(stream));
 #else
     DataCallbackResult result = fireDataCallback(audioData, numFrames);

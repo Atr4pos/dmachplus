@@ -355,16 +355,17 @@ private fun Circle(
                             touchPositions = positions.toList()
                             currentOnTouchesChange?.invoke(touchPositions)
                         }
-                        fun update(slot: Int, pointer: PointerInputChange) {
+                        fun update(slot: Int, pointer: PointerInputChange): Boolean {
                             // Keep held frets and slides in the tuning they had on contact.
-                            if (positions[slot] == null) touchGeometry[slot] = currentPitchGeometry
+                            val previous = positions[slot]
+                            if (previous == null) touchGeometry[slot] = currentPitchGeometry
                             val note = touchGeometry[slot]?.noteAt(pointer.position.x) ?: 0
                             val pitch = note.toFloat() / BassPitch.D4_INDEX
-                            positions[slot] = Position(
-                                pitch,
-                                (1 - (pointer.position.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
-                            )
+                            val height = (1 - (pointer.position.y - minY) / (maxY - minY)).coerceIn(0f, 1f)
                             pointer.consume()
+                            if (previous != null && previous.x == pitch && previous.y == height) return false
+                            positions[slot] = Position(pitch, height)
+                            return true
                         }
                         fingers[0] = firstPointer.id
                         update(0, firstPointer)
@@ -393,8 +394,7 @@ private fun Circle(
                                         if (slot >= 0) fingers[slot] = pointer.id
                                     }
                                     if (slot >= 0 && (needsSlot || pointer.positionChanged())) {
-                                        update(slot, pointer)
-                                        changed = true
+                                        if (update(slot, pointer)) changed = true
                                     }
                                 }
                                 if (changed) publish()

@@ -228,7 +228,7 @@ struct Lfo {
     bool enabled = false, routed = false;
     bool sync = true;
     int wave = 0;
-    float rate = .5f, held = 0.f;
+    float rate = .5f, held = 0.f, lastWave = 0.f;
     double phase = 0., phaseIncrement = 0.;
     uint32_t seed = 1, startSeed = 1;
     int routeCount = 0;
@@ -359,11 +359,16 @@ struct Control {
     float base[8][modulationParameters]{}, last[8][modulationParameters]{};
     bool valid[8][modulationParameters]{};
     bool routed[8][modulationParameters]{};
-    int destinations[8 * modulationParameters]{}, destinationCount = 0;
-    bool hasEffectRoutes = false;
+    // One bit per contributing LFO. Preserve channel/parameter order on the Pd thread.
+    static_assert(lfoCount <= 8 && modulationParameters <= 256);
+    struct Destination { uint8_t channel, parameter, sources; };
+    Destination destinations[8 * modulationParameters]{};
+    int destinationCount = 0;
+    unsigned effectSources = 0, modalSources = 0;
+    bool refreshModulation = false;
     float effectBase[effectParameterCount]{}, effectLast[effectParameterCount]{};
     bool effectsValid = false;
-    bool hasModalRoutes = false, modalValid = false, echoRouted = false;
+    bool modalValid = false, echoRouted = false;
     bool stagingPreset = false;
     float modalModel = 0.f;
     float modalPitch = 127.f, modalEchoPosition = 0.f;
@@ -853,33 +858,34 @@ void addRouteDepth(Lfo& lfo, int parameter, float depth) {
 
 void rebuildDestinations(Control& e, bool membershipChanged) {
     // Depth edits can cancel shared effect sums without changing membership.
-    e.hasEffectRoutes = std::any_of(std::begin(e.lfo), std::end(e.lfo), [](const Lfo& lfo) {
-        return lfo.active() && std::any_of(std::begin(lfo.effectDepth), std::end(lfo.effectDepth),
-            [](float depth) { return depth != 0.f; });
-    });
-    // Echo owns the clocked range even if opposing voice depths sum to zero.
-    e.echoRouted = std::any_of(std::begin(e.lfo), std::end(e.lfo), [](const Lfo& lfo) {
-        return lfo.active() && std::any_of(std::begin(lfo.depth), std::end(lfo.depth),
+    e.effectSources = e.modalSources = 0;
+    e.echoRouted = false;
+    const auto nonzero = [](float depth) { return depth != 0.f; };
+    for (int i = 0; i < lfoCount; ++i) {
+        const auto& lfo = e.lfo[i];
+        if (!lfo.active()) continue;
+        if (std::any_of(std::begin(lfo.effectDepth), std::end(lfo.effectDepth), nonzero)) e.effectSources |= 1u << i;
+        if (std::any_of(std::begin(lfo.modalDepth), std::end(lfo.modalDepth), nonzero)) e.modalSources |= 1u << i;
+        // Echo owns the clocked range even if opposing voice depths sum to zero.
+        e.echoRouted |= std::any_of(std::begin(lfo.depth), std::end(lfo.depth),
             [](const auto& channel) { return channel[modalEcho] != 0.f; });
-    });
-    e.hasModalRoutes = std::any_of(std::begin(e.lfo), std::end(e.lfo), [](const Lfo& lfo) {
-        return lfo.active() && std::any_of(std::begin(lfo.modalDepth), std::end(lfo.modalDepth),
-            [](float depth) { return depth != 0.f; });
-    });
+    }
     if (!membershipChanged) return;
     e.destinationCount = 0;
     for (int channel = 0; channel < 8; ++channel) {
         for (int parameter = 0; parameter < modulationParameters; ++parameter) {
             if (isGlobalEffect(parameter) || isModalControl(parameter)) continue;
-            const bool routed = std::any_of(std::begin(e.lfo), std::end(e.lfo), [&](const Lfo& lfo) {
-                return lfo.active() && lfo.depth[channel][parameter] != 0.f;
-            });
-            if (routed) e.destinations[e.destinationCount++] = channel * modulationParameters + parameter;
-            else if (e.routed[channel][parameter] && e.valid[channel][parameter]) {
+            uint8_t sources = 0;
+            for (int i = 0; i < lfoCount; ++i) {
+                if (e.lfo[i].active() && e.lfo[i].depth[channel][parameter] != 0.f) sources |= 1u << i;
+            }
+            if (sources) {
+                e.destinations[e.destinationCount++] = {static_cast<uint8_t>(channel), static_cast<uint8_t>(parameter), sources};
+            } else if (e.routed[channel][parameter] && e.valid[channel][parameter]) {
                 // Restore only after the last enabled LFO leaves this target.
                 sendParameter(e, channel, parameter, e.base[channel][parameter]);
             }
-            e.routed[channel][parameter] = routed;
+            e.routed[channel][parameter] = sources != 0;
         }
     }
 }
@@ -908,12 +914,13 @@ float lfoValue(const Lfo& lfo) {
 }
 
 void modulate(Control& e, bool advance) {
-    float waves[lfoCount]{};
-    int active[lfoCount], activeCount = 0;
+    // Only periodic ticks may skip work. Edits and restore events use the current phase immediately.
+    const bool refresh = !advance || e.refreshModulation;
+    e.refreshModulation = false;
+    unsigned changedSources = 0;
     for (int i = 0; i < lfoCount; ++i) {
         auto& lfo = e.lfo[i];
         if (!lfo.active()) continue;
-        active[activeCount++] = i;
         // Keep phase and sample-and-hold at the last published tick between edits.
         if (advance) {
             lfo.phase += lfo.phaseIncrement;
@@ -923,11 +930,13 @@ void modulate(Control& e, bool advance) {
                 lfo.held = randomValue(lfo);
             }
         }
-        waves[i] = lfoValue(lfo);
+        const float wave = lfoValue(lfo);
+        if (refresh || wave != lfo.lastWave) changedSources |= 1u << i;
+        lfo.lastWave = wave;
     }
-    for (int target = 0; target < e.destinationCount; ++target) {
-        const int channel = e.destinations[target] / modulationParameters;
-        const int parameter = e.destinations[target] % modulationParameters;
+    for (int target = 0; changedSources && target < e.destinationCount; ++target) {
+        const auto [channel, parameter, sources] = e.destinations[target];
+        if (!(sources & changedSources)) continue;
         if (!e.valid[channel][parameter]) continue;
         if (e.livePads[0].channel == channel || e.livePads[1].channel == channel) {
             if (const auto* held = heldPadValue(e, channel, parameter)) {
@@ -936,9 +945,10 @@ void modulate(Control& e, bool advance) {
             }
         }
         float value = e.base[channel][parameter];
-        for (int j = 0; j < activeCount; ++j) {
-            const int i = active[j];
-            value += waves[i] * e.lfo[i].depth[channel][parameter];
+        // Sum all contributors, including steady ones, in the original LFO order.
+        for (unsigned bits = sources; bits; bits &= bits - 1) {
+            const auto& lfo = e.lfo[__builtin_ctz(bits)];
+            value += lfo.lastWave * lfo.depth[channel][parameter];
         }
         value = bounded(value, 0.f, channel == 6 && parameter == 0 ? bassPitchMaximum : 1.f);
         const float last = e.last[channel][parameter];
@@ -950,15 +960,17 @@ void modulate(Control& e, bool advance) {
             sendParameter(e, channel, parameter, value);
         }
     }
-    // Base and route edits always reconcile, including the last route's removal.
-    if (e.effectsValid && (!advance || e.hasEffectRoutes || !std::isfinite(e.effectLast[0]))) {
+    // A missing receiver leaves its cache invalid. Retry even on a steady waveform.
+    if (e.effectsValid && (refresh || (changedSources & e.effectSources) ||
+        !std::isfinite(e.effectLast[0]) || !std::isfinite(e.effectLast[satDriveIndex]) ||
+        !std::isfinite(e.effectLast[satTrimIndex]))) {
         float values[effectParameterCount];
         std::copy_n(e.effectBase, effectParameterCount, values);
         for (size_t target = 0; target < std::size(effectParameters); ++target) {
             const int parameter = effectParameters[target];
-            for (int j = 0; j < activeCount; ++j) {
-                const int i = active[j];
-                values[parameter] += waves[i] * e.lfo[i].effectDepth[target];
+            for (unsigned bits = e.effectSources; bits; bits &= bits - 1) {
+                const auto& lfo = e.lfo[__builtin_ctz(bits)];
+                values[parameter] += lfo.lastWave * lfo.effectDepth[target];
             }
             values[parameter] = bounded(values[parameter]);
         }
@@ -984,20 +996,20 @@ void modulate(Control& e, bool advance) {
             else e.effectLast[satTrimIndex] = std::numeric_limits<float>::quiet_NaN();
         }
     }
-    if (!e.stagingPreset && e.modalValid && (!advance || e.hasModalRoutes || !std::isfinite(e.modalLast[0]))) {
+    if (!e.stagingPreset && e.modalValid && (refresh || (changedSources & e.modalSources) ||
+        !std::isfinite(e.modalLast[0]))) {
         float values[modalControlCount + 1]{e.modalModel};
         float echo = e.modalEchoPosition;
-        for (int j = 0; j < activeCount; ++j) {
-            const int i = active[j];
-            const float depth = e.lfo[i].modalDepth[modalEcho - modalTune];
-            echo += 24.f * waves[i] * depth;
+        for (unsigned bits = e.modalSources; bits; bits &= bits - 1) {
+            const auto& lfo = e.lfo[__builtin_ctz(bits)];
+            echo += 24.f * lfo.lastWave * lfo.modalDepth[modalEcho - modalTune];
         }
         for (int target = 0; target < modalControlCount; ++target) {
             float value = e.modalBase[target];
             if (target == 0 && e.echoRouted) value = e.modalPitch / 255.f;
-            for (int j = 0; j < activeCount; ++j) {
-                const int i = active[j];
-                value += waves[i] * e.lfo[i].modalDepth[target];
+            for (unsigned bits = e.modalSources; bits; bits &= bits - 1) {
+                const auto& lfo = e.lfo[__builtin_ctz(bits)];
+                value += lfo.lastWave * lfo.modalDepth[target];
             }
             values[target + 1] = bounded(value);
         }
@@ -1453,8 +1465,11 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
         for (int parameter = 39; parameter <= 46; ++parameter) {
             if (e.valid[7][parameter]) sendParameter(e, 7, parameter, e.base[7][parameter]);
         }
+        // The tempo-scaled envelopes above temporarily replace their modulated values.
+        e.refreshModulation = true;
     } else if (command == 15 && count == 2) {
         e.exporting = v(1) != 0.f;
+        e.refreshModulation = true;
         // Offline WAV capture uses the DAC and must start at unity. Restore
         // the latest focus decision before restarting the device stream.
         setMonitorGain(e, true);

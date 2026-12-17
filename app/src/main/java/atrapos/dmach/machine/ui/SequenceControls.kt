@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -49,6 +51,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -215,7 +218,16 @@ fun PatternControls(
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(4) { index ->
-            val enabled = index * Patch.PAGE_STEPS < length
+            val firstStep = index * Patch.PAGE_STEPS
+            val enabled = firstStep < length
+            val previewStep = if (index == 0) length - 1 else firstStep - 1
+            // Only this page and its immediate predecessor tick affect its face.
+            val indicatorStep by remember(playhead, firstStep, length) {
+                derivedStateOf(structuralEqualityPolicy()) {
+                    val step = playhead.step
+                    if (step == previewStep || step in firstStep until firstStep + Patch.PAGE_STEPS) step else -1
+                }
+            }
             val canAdd = !enabled && index > 0 && (index - 1) * Patch.PAGE_STEPS < length
             val description = stringResource(
                 R.string.description_sequence_page,
@@ -224,6 +236,8 @@ fun PatternControls(
             )
             TextButton(
                 text = "",
+                // The face draws the step lights and the button supplies the spoken range.
+                content = {},
                 selected = page == index,
                 enabled = enabled,
                 enabledBackground = MaterialTheme.colorScheme.surface,
@@ -258,9 +272,14 @@ fun PatternControls(
                 },
                 modifier = Modifier
                     .size(width = 28.dp, height = buttonHeight)
-                    .semantics { contentDescription = description },
+                    .semantics {
+                        contentDescription = description
+                        // The next page still accepts a double tap to extend the pattern.
+                        if (!enabled) disabled()
+                    },
                 faceModifier = Modifier
                     .padding(horizontal = 1.dp)
+                    .graphicsLayer(clip = false)
                     .drawWithCache {
                         val background = Color(0xFF78858B)
                         val gap = 1.dp.toPx()
@@ -281,6 +300,8 @@ fun PatternControls(
                         val inactiveInset = origin + Offset(inactiveStroke / 2f, inactiveStroke / 2f)
                         val inactiveSize = Size(arrayWidth - inactiveStroke, arrayHeight - inactiveStroke)
                         val outlineWidth = 1.dp.toPx()
+                        val lightStyle = Stroke(lightStroke)
+                        val outlineStyle = Stroke(outlineWidth)
                         val selectedOffset = Offset(outlineWidth / 2f, outlineWidth / 2f)
                         val selectedSize = Size(size.width - outlineWidth, size.height - outlineWidth)
                         val selectedRadius = shape.topStart.toPx(size, this)
@@ -292,16 +313,12 @@ fun PatternControls(
                         }
                         onDrawWithContent {
                             drawContent()
+                            val step = if (enabled) indicatorStep else -1
+                            val playing = step >= 0 && step / Patch.PAGE_STEPS == index
                             if (enabled) {
-                                val step = playhead.step
-                                val playingStep = if (step in 0 until length && step / Patch.PAGE_STEPS == index) {
-                                    step % Patch.PAGE_STEPS
-                                } else {
-                                    -1
-                                }
-                                val nextStep = if (step in 0 until length) (step + 1) % length else -1
+                                val playingStep = if (playing && step < length) step - firstStep else -1
                                 // Preview the next page's first step, wrapping at the active sequence length.
-                                val flashFirstStep = nextStep == index * Patch.PAGE_STEPS
+                                val flashFirstStep = step == previewStep
                                 val flash = flashFirstStep && playhead.pageBoundaryFlash
                                 val endFlash = if (flash) Color.White else lightInterior
                                 repeat(Patch.PAGE_STEPS) { light ->
@@ -317,7 +334,7 @@ fun PatternControls(
                                         background,
                                         positions[light] + lightOutlineInset,
                                         lightOutlineSize,
-                                        style = Stroke(lightStroke)
+                                        style = lightStyle
                                     )
                                 }
                             }
@@ -326,7 +343,7 @@ fun PatternControls(
                                     MutedChannel,
                                     inactiveInset,
                                     inactiveSize,
-                                    style = Stroke(inactiveStroke)
+                                    style = outlineStyle
                                 )
                             }
                             if (enabled && page == index) {
@@ -335,12 +352,11 @@ fun PatternControls(
                                     selectedOffset,
                                     selectedSize,
                                     CornerRadius(selectedRadius, selectedRadius),
-                                    style = Stroke(width = outlineWidth)
+                                    style = outlineStyle
                                 )
                             }
                             val window = copyWindow
                             val showDestination = !sourcePulse && window != null && index in window.pendingPages
-                            val playing = playhead.step >= 0 && playhead.step / Patch.PAGE_STEPS == index
                             if (enabled && (showDestination || playing)) {
                                 // Keep the full stroke outside; paste feedback takes priority over playback.
                                 drawRoundRect(
@@ -348,7 +364,7 @@ fun PatternControls(
                                     Offset(-outlineWidth / 2f, -outlineWidth / 2f),
                                     Size(size.width + outlineWidth, size.height + outlineWidth),
                                     CornerRadius(selectedRadius + outlineWidth / 2f),
-                                    style = Stroke(width = outlineWidth)
+                                    style = outlineStyle
                                 )
                             }
                         }

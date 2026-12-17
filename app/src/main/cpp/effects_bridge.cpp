@@ -53,8 +53,10 @@ struct TailActivity {
         return !clearPending && bypassGain == (bypassed ? 0.f : 1.f);
     }
 
+    bool fullyBypassed() const { return bypassed && bypassGain == 0.f; }
+
     bool needsProcessing(const float* left, const float* right, int count) {
-        if (bypassed && bypassGain == 0.f) return false;
+        if (fullyBypassed()) return false;
         if (hasSignal(left, right, count, 1.e-12f)) {
             awake = true;
             quietSamples = 0;
@@ -123,18 +125,30 @@ struct Engine {
         const auto changed = [&](int first, int count) {
             return !configured || !std::equal(parameters + first, parameters + first + count, applied + first);
         };
-        if (changed(0, 1)) {
-            const int cycle = std::clamp(static_cast<int>(rate / 44100.f), 1, 4);
-            const double processingRate = rate / cycle;
-            const double speed = std::clamp(88200. / (parameters[0] * .001 * processingRate), 1., 26.);
-            delay.A = std::pow((speed - 1.) / 25., .25);
+        // Keep receiving targets and smoothing both returns. Only defer processor
+        // settings after its bypass fade completes, never during a quiet tail.
+        if (!configured || !delayActivity.fullyBypassed()) {
+            if (changed(0, 1)) {
+                const int cycle = std::clamp(static_cast<int>(rate / 44100.f), 1, 4);
+                const double processingRate = rate / cycle;
+                const double speed = std::clamp(88200. / (parameters[0] * .001 * processingRate), 1., 26.);
+                delay.A = std::pow((speed - 1.) / 25., .25);
+                applied[0] = parameters[0];
+            }
+            // Bound regeneration below unity; the original full range includes 1.
+            delay.B = std::min(parameters[1], .97f);
+            delay.C = parameters[2]; delay.D = parameters[3]; delay.E = parameters[4];
         }
-        // Bound regeneration below unity; the original full range includes 1.
-        delay.B = std::min(parameters[1], .97f);
-        delay.C = parameters[2]; delay.D = parameters[3]; delay.E = parameters[4];
-        if (changed(6, 7)) reverb.setParameters(parameters + 6);
-        if (changed(14, 5)) reverb.setAdditionalParameters(parameters + 14);
-        std::copy_n(parameters, 19, applied);
+        if (!configured || !reverbActivity.fullyBypassed()) {
+            if (changed(6, 7)) {
+                reverb.setParameters(parameters + 6);
+                std::copy_n(parameters + 6, 7, applied + 6);
+            }
+            if (changed(14, 5)) {
+                reverb.setAdditionalParameters(parameters + 14);
+                std::copy_n(parameters + 14, 5, applied + 14);
+            }
+        }
         configured = true;
     }
 };
@@ -176,8 +190,13 @@ void settleForExport(EffectsObject* x) {
 void bypass(EffectsObject* x, t_floatarg value) {
     if (!std::isfinite(value) || value < 0.f || value > 7.f) return;
     const int mask = static_cast<int>(value);
-    x->engine->delayActivity.setBypassed((mask & 1) != 0);
-    x->engine->reverbActivity.setBypassed((mask & 2) != 0);
+    auto& e = *x->engine;
+    const bool restoring = (e.delayActivity.fullyBypassed() && !(mask & 1)) ||
+                           (e.reverbActivity.fullyBypassed() && !(mask & 2));
+    e.delayActivity.setBypassed((mask & 1) != 0);
+    e.reverbActivity.setBypassed((mask & 2) != 0);
+    // Apply the latest targets before the next audio block, even if the LFO is holding.
+    if (restoring && e.rate > 0.f) e.configure(e.rate);
 }
 
 t_int* perform(t_int* w) {

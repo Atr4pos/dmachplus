@@ -5,11 +5,6 @@ import android.net.Uri
 import android.os.FileObserver
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -20,15 +15,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -52,6 +48,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -297,20 +294,22 @@ internal class LiveRecorder @Inject constructor(
 
 @Composable
 internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Modifier, compact: Boolean = false) {
-    val muted = Color(0xff785455)
-    val color = if (recorder.recording) {
-        val pulse by rememberInfiniteTransition(label = "Recording").animateFloat(
-            initialValue = 1f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(tween(1000), RepeatMode.Reverse),
-            label = "Rec brightness"
-        )
-        lerp(muted, Color.Red, pulse)
+    val idle = Color(0xff785455)
+    val face = if (recorder.recording) {
+        var bright by remember { mutableStateOf(true) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(500L)
+                bright = !bright
+            }
+        }
+        if (bright) Color.Red else Color(0xff990000)
     } else {
-        muted
+        idle
     }
     Box(
-        modifier.clip(RoundedCornerShape(28)).background(color)
+        modifier.clip(RoundedCornerShape(28))
+            .background(face)
             .semantics {
                 contentDescription = "LIVE full mix recorder"
                 stateDescription = when {

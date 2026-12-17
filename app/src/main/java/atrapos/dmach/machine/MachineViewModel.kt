@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewModelScope
+import atrapos.dmach.BuildConfig
 import atrapos.dmach.StateViewModel
 import atrapos.dmach.db.PatchRepository
 import atrapos.dmach.machine.state.Action
@@ -18,6 +19,7 @@ import atrapos.dmach.machine.state.PlaybackAction
 import atrapos.dmach.machine.state.Result
 import atrapos.dmach.machine.state.SettingsAction
 import atrapos.dmach.machine.state.ViewState
+import atrapos.dmach.playback.ExportTiming
 import atrapos.dmach.playback.RenderSnapshot
 import atrapos.dmach.playback.RenderedWave
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -78,16 +80,24 @@ class ExportSession(
     fun saveTo(resolver: ContentResolver, uri: Uri, wave: RenderedWave?, source: File?) {
         if (save != Save.IDLE) return
         val expected = request
+        val timing = if (BuildConfig.EXPORT_DIAGNOSTICS) ExportTiming() else null
         save = Save.COPYING
         scope.launch {
             save = try {
                 check(expected != null && wave?.source == expected && wave.file == source)
                 check(isCurrent(expected))
+                timing?.mark("check")
                 withContext(Dispatchers.IO) {
                     checkNotNull(source).inputStream().use { input ->
-                        checkNotNull(resolver.openOutputStream(uri, "wt")).use { output -> input.copyTo(output) }
+                        checkNotNull(resolver.openOutputStream(uri, "wt")).use { output ->
+                            timing?.mark("open")
+                            input.copyTo(output)
+                            timing?.mark("copy")
+                        }
                     }
                 }
+                timing?.mark("close")
+                timing?.report("save", checkNotNull(source))
                 Save.SAVED
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled

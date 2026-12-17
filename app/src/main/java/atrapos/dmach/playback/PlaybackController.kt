@@ -32,8 +32,8 @@ internal interface PdInitializer {
 }
 
 internal interface StreamErrorSource {
-    suspend fun startStream(errors: suspend (Int) -> Unit): Boolean
-    fun timing(): String = "AAudio timing unavailable"
+    suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean
+    fun timing(phase: Int, page: Int): String = "AAudio timing unavailable"
 }
 
 class PlaybackController(
@@ -70,6 +70,7 @@ class PlaybackController(
     private val streamMutex = Mutex()
     private val activityOwner = AtomicReference<LifecycleOwner?>(null)
     private var streamRunning = false
+    private var pausedStreamSession: Any? = null
     private var streamToken: Any? = null
     private var streamReleasePending = false
     private var finalReleasePending = false
@@ -81,7 +82,8 @@ class PlaybackController(
         return (expected == null || failed === expected) && failedPlay.compareAndSet(failed, null)
     }
 
-    internal fun audioTiming(): String = (kortholt as? StreamErrorSource)?.timing() ?: "AAudio timing unavailable"
+    internal fun audioTiming(phase: Int = -1, page: Int = -1): String =
+        (kortholt as? StreamErrorSource)?.timing(phase, page) ?: "AAudio timing unavailable"
 
     @Volatile
     var bypassedEffects = 0
@@ -204,10 +206,13 @@ class PlaybackController(
                     val opened = if (source == null) {
                         kortholt.startStream()
                     } else {
-                        source.startStream { disconnected -> onStreamError(token, disconnected == 1) }
+                        source.startStream(pausedStreamSession === owner) { disconnected ->
+                            onStreamError(token, disconnected == 1)
+                        }
                     }
                     check(opened) { "Could not start the audio stream" }
                     streamToken = token
+                    pausedStreamSession = null
                     streamRunning = true
                     streamReleasePending = false
                     startFailed.value = false
@@ -391,6 +396,7 @@ class PlaybackController(
 
     override fun onPause(owner: LifecycleOwner) {
         if (activityOwner.get() !== owner) return
+        val pausedSession = session
         foreground = false
         setLifecyclePaused(true)
         lifecycleAudioChange {
@@ -399,6 +405,8 @@ class PlaybackController(
                     try {
                         stopService()
                     } finally {
+                        // Only an actual lifecycle close needs extra headroom on return.
+                        if (streamRunning) pausedStreamSession = pausedSession
                         stopStream()
                     }
                 }
@@ -484,6 +492,7 @@ class PlaybackController(
     // Caller holds the renderer and stream locks. Never close a patch while
     // a callback can access it. Retain unresolved ownership for the next open.
     private suspend fun releaseResources() = withContext(NonCancellable) {
+        pausedStreamSession = null
         playRequest = null
         playSent = false
         presetStatus.value = PresetStatus.LOADING

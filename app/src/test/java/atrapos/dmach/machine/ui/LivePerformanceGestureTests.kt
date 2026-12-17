@@ -7,6 +7,105 @@ import kotlinx.coroutines.yield
 import org.junit.Test
 
 class LivePerformanceGestureTests {
+    private class Switches {
+        val pair = LiveSwitchPair()
+        val events = mutableListOf<String>()
+
+        init {
+            for ((key, button) in listOf(pair.roll, pair.random).withIndex()) {
+                button.width = 40 + key
+                button.start = {
+                    events.add("down$key")
+                    val release: () -> Unit = { events.add("up$key") }
+                    release
+                }
+            }
+        }
+
+        // ROLL face [6, 46), gap [46, 50), RND face [50, 91).
+        fun touch(
+            id: Long,
+            x: Float,
+            y: Float = 20f,
+            move: Boolean = false,
+            up: Boolean = false,
+            consumed: Boolean = false
+        ) = pair.contact(id, move || up, !up, consumed, x, y, 40, 6, 4, 8f)
+    }
+
+    @Test
+    fun rollAndRandomCanStartAndReleaseInEitherOrder() {
+        for (first in 0..1) {
+            for (lift in 0..1) {
+                val switches = Switches()
+                fun press(key: Int, id: Long) {
+                    assertThat(switches.touch(id, if (key == 0) 20f else 70f)).isTrue()
+                }
+                fun release(id: Long) {
+                    assertThat(switches.touch(id, 20f, up = true)).isTrue()
+                }
+                press(first, first.toLong())
+                press(1 - first, (1 - first).toLong())
+                release(lift.toLong())
+                press(lift, 42L)
+                release((1 - lift).toLong())
+                release(42L)
+                assertThat(switches.events).containsExactly(
+                    "down$first",
+                    "down${1 - first}",
+                    "up$lift",
+                    "down$lift",
+                    "up${1 - lift}",
+                    "up$lift"
+                ).inOrder()
+            }
+        }
+    }
+
+    @Test
+    fun repeatedRollPressesReachTheEdgeAndHalfGapWhileRandomStaysDown() {
+        val switches = Switches()
+        assertThat(switches.touch(1, 48f)).isTrue()
+        for (x in listOf(0f, 6f, 25f, 45.9f, 46f, 47.9f)) {
+            assertThat(switches.touch(2, x, 0f)).isTrue()
+            assertThat(switches.touch(2, x, up = true)).isTrue()
+        }
+        assertThat(switches.events).isEqualTo(listOf("down1") + List(6) { listOf("down0", "up0") }.flatten())
+        assertThat(switches.touch(1, 90.9f, up = true)).isTrue()
+        assertThat(switches.events.last()).isEqualTo("up1")
+        assertThat(switches.touch(3, 91f)).isFalse()
+        assertThat(switches.touch(4, 120f)).isFalse()
+    }
+
+    @Test
+    fun driftKeepsOriginalSwitchUntilSlopIsExceededAndNeverTransfers() {
+        val switches = Switches()
+        switches.touch(1, 47f)
+        switches.touch(2, 50f)
+        switches.touch(1, 55f, -7f, move = true)
+        switches.touch(2, 41f, 47f, move = true)
+        assertThat(switches.events).containsExactly("down0", "down1").inOrder()
+        switches.touch(1, 57f, move = true)
+        assertThat(switches.events.last()).isEqualTo("up0")
+        switches.touch(2, 70f, 49f, move = true)
+        assertThat(switches.touch(1, 70f, move = true)).isFalse()
+        assertThat(switches.events).containsExactly("down0", "down1", "up0", "up1").inOrder()
+    }
+
+    @Test
+    fun switchIgnoresUnrelatedContactsAndReleasesOnceOnCancellation() {
+        val switches = Switches()
+        assertThat(switches.touch(3, 20f, consumed = true)).isFalse()
+        assertThat(switches.touch(4, 20f)).isTrue()
+        assertThat(switches.touch(5, 20f)).isFalse()
+        assertThat(switches.touch(5, 20f, up = true)).isFalse()
+        assertThat(switches.touch(4, 20f, move = true, consumed = true)).isFalse()
+        switches.pair.cancel()
+        switches.pair.cancel()
+        assertThat(switches.touch(4, 20f, move = true)).isFalse()
+        assertThat(switches.events).containsExactly("down0", "up0").inOrder()
+    }
+
     @Test
     fun synthSlideFollowsAllReportedNotesIncludingReversalsAtLift() {
         fun slide(start: Int, end: Int, vararg history: Int) = buildList {

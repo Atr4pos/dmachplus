@@ -92,11 +92,53 @@ class PlaybackControllerTests {
     }
 
     @Test
+    fun repeatedHomeReturnsKeepTheOriginalPlayRequest(): Unit = runBlocking {
+        val services = mock(Context::class.java)
+        whenever(services.startForegroundService(any())).thenReturn(ComponentName(context, PlaybackService::class.java))
+        val returns = mutableListOf<Boolean>()
+        val player = object : Kortholt.Player by kortholt, StreamErrorSource {
+            override suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean {
+                returns.add(foregroundReturn)
+                return true
+            }
+        }
+        whenever(kortholt.stopStream()).thenReturn(true)
+        val controller = PlaybackController(services, player, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        ReflectionHelpers.getField<AtomicBoolean>(controller, "patchOpen").set(true)
+        controller.markPresetReady()
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        yield()
+        controller.startPlayback()
+
+        repeat(3) {
+            controller.onPause(owner)
+            yield()
+            controller.onResume(owner)
+            yield()
+            // Return before the queued pause can shut down the stream.
+            controller.onPause(owner)
+            controller.onResume(owner)
+            yield()
+        }
+
+        assertThat(returns).containsExactly(false, true, true, true).inOrder()
+        verify(kortholt, times(3)).stopStream()
+        verify(services, times(4)).startForegroundService(any())
+        verify(pureData).startPlayback()
+        verify(pureData, never()).stopPlayback()
+        verify(audioFocus, never()).abandonAudioFocus()
+        assertThat(controller.consumePlaybackFailure()).isFalse()
+    }
+
+    @Test
     fun disconnectedStreamCannotRestartAfterReplacementOrPause(): Unit = runBlocking {
         whenever(kortholt.stopStream()).thenReturn(true)
         val callbacks = mutableListOf<suspend (Int) -> Unit>()
         val player = object : Kortholt.Player by kortholt, StreamErrorSource {
-            override suspend fun startStream(errors: suspend (Int) -> Unit): Boolean {
+            override suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean {
+                assertThat(foregroundReturn).isFalse()
                 callbacks.add(errors)
                 return true
             }
@@ -127,7 +169,7 @@ class PlaybackControllerTests {
         whenever(kortholt.stopStream()).thenReturn(true)
         val callbacks = mutableListOf<suspend (Int) -> Unit>()
         val player = object : Kortholt.Player by kortholt, StreamErrorSource {
-            override suspend fun startStream(errors: suspend (Int) -> Unit): Boolean {
+            override suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean {
                 callbacks.add(errors)
                 return callbacks.size != 2
             }
@@ -242,7 +284,7 @@ class PlaybackControllerTests {
         whenever(kortholt.stopStream()).thenReturn(true)
         val callbacks = mutableListOf<suspend (Int) -> Unit>()
         val player = object : Kortholt.Player by kortholt, StreamErrorSource {
-            override suspend fun startStream(errors: suspend (Int) -> Unit): Boolean {
+            override suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean {
                 callbacks.add(errors)
                 return true
             }

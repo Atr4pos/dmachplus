@@ -6,8 +6,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +52,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -159,12 +158,12 @@ fun LfoPanel(
                 )
             }
             Box(Modifier.width(switchColumnWidth), contentAlignment = Alignment.Center) {
-                val cycleMillis = when {
-                    !lfo.enabled || frozen || sineZeroOnPlay || editingDestination != null -> 0.0
-                    lfo.sync -> 60_000.0 * cycleBeats / tempo.coerceAtLeast(1)
-                    else -> 1000.0 / freeHz
-                }
-                LfoSyncButton(lfo.sync, cycleMillis, minOf(menuHeight, 48.dp)) {
+                LfoSyncButton(
+                    sync = lfo.sync,
+                    enabled = lfo.enabled,
+                    tempo = tempo,
+                    diameter = minOf(menuHeight, 48.dp)
+                ) {
                     onChange(index) { current -> current.copy(sync = it) }
                 }
             }
@@ -439,7 +438,7 @@ fun LfoPanel(
                     )
                 } else {
                     LfoDepthSlider(
-                        route?.depth ?: pendingDepth,
+                        pendingDepth,
                         onTap = { tap ->
                             val first = pendingTap
                             if (first != null && first.pairsWith(tap, timeout, tapSlop)) {
@@ -465,7 +464,7 @@ fun LfoPanel(
                         enabled = route != null
                     )
                     TextButton(
-                        "DONE · ${routes.size}/64",
+                        "DONE",
                         true,
                         ::closeDestination,
                         Modifier.weight(1f).height(26.dp)
@@ -571,11 +570,13 @@ fun LfoPanel(
 }
 
 @Composable
-private fun LfoSyncButton(sync: Boolean, cycleMillis: Double, diameter: Dp, onChange: (Boolean) -> Unit) {
+private fun LfoSyncButton(sync: Boolean, enabled: Boolean, tempo: Int, diameter: Dp, onChange: (Boolean) -> Unit) {
+    val running = sync && enabled
+    val cycleMillis = if (running) 60_000.0 / tempo.coerceAtLeast(1) else 0.0
     val pulse = remember(cycleMillis) { Animatable(0f) }
     LaunchedEffect(cycleMillis) {
         if (cycleMillis > 0) {
-            // Skip whole cycles at fast divisions to keep visual pulses below three per second.
+            // Skip whole beats to keep visual pulses below three per second.
             val periodMillis = (cycleMillis * kotlin.math.ceil(334.0 / cycleMillis)).toLong()
             while (true) {
                 val started = SystemClock.uptimeMillis()
@@ -587,9 +588,16 @@ private fun LfoSyncButton(sync: Boolean, cycleMillis: Double, diameter: Dp, onCh
     }
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.size(diameter).border(2.dp, colors.secondary, CircleShape).clip(CircleShape)
+        Modifier.size(diameter)
+            .border(2.dp, if (sync) colors.secondary else colors.onSurface, CircleShape)
+            .clip(CircleShape)
             .drawBehind {
-                drawRect(lerp(if (sync) colors.secondary else colors.surfaceContainerHigh, Color.White, pulse.value))
+                val face = if (running) {
+                    lerp(colors.secondary, Color(0xffffbf54), pulse.value)
+                } else {
+                    colors.surfaceContainerHigh
+                }
+                drawRect(face)
             }
             .toggleable(sync, role = Role.Switch, onValueChange = onChange)
             .semantics { contentDescription = "SYNC" },
@@ -597,9 +605,8 @@ private fun LfoSyncButton(sync: Boolean, cycleMillis: Double, diameter: Dp, onCh
     ) {
         Text(
             "SYNC",
-            modifier = Modifier.graphicsLayer { alpha = 1f - pulse.value },
             softWrap = false,
-            color = if (sync) colors.onSecondary else colors.onSurface,
+            color = if (running) colors.onSecondary else colors.onSurface,
             style = MaterialTheme.typography.labelSmall
         )
     }
@@ -658,21 +665,36 @@ private fun LfoDepthSlider(value: Float, onTap: (DepthTap) -> Unit, onChange: (F
                 val inset = 8.dp.toPx()
                 fun depth(x: Float) = ((x - inset) / (size.width - 2 * inset).coerceAtLeast(1f) * 2 - 1)
                     .coerceIn(-1f, 1f)
-                detectTapGestures(onTap = { currentOnTap(DepthTap(depth(it.x), it, SystemClock.uptimeMillis())) })
-            }.pointerInput(Unit) {
-                val inset = 8.dp.toPx()
-                fun update(x: Float) {
-                    currentOnChange(
-                        ((x - inset) / (size.width - 2 * inset).coerceAtLeast(1f) * 2 - 1).coerceIn(-1f, 1f)
-                    )
-                }
-                detectHorizontalDragGestures(
-                    onDragStart = { update(it.x) },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        update(change.position.x)
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val deadline = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                    var finger = down
+                    var lastDepth = Float.NaN
+                    while (finger.pressed) {
+                        val event = if (lastDepth.isFinite()) {
+                            awaitPointerEvent()
+                        } else {
+                            val remaining = deadline - SystemClock.uptimeMillis()
+                            if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent() } else null
+                        }
+                        if (event != null) {
+                            finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (finger.isConsumed) break
+                            finger.consume()
+                        }
+                        val position = finger.position
+                        val next = depth(position.x)
+                        // Only a short, stationary tap participates in double-tap reset.
+                        val moved = abs(position.x - down.position.x) >= viewConfiguration.touchSlop
+                        if (lastDepth.isNaN() && event != null && !moved) {
+                            if (!finger.pressed) currentOnTap(DepthTap(next, position, finger.uptimeMillis))
+                        } else if (next != lastDepth) {
+                            currentOnChange(next)
+                            lastDepth = next
+                        }
                     }
-                )
+                }
             }
         ) {
             val inset = 8.dp.toPx()

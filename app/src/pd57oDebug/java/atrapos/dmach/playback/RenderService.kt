@@ -12,6 +12,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import atrapos.dmach.BuildConfig
 import atrapos.dmach.R
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -101,6 +102,7 @@ class RenderService : Service() {
     }
 
     private suspend fun render(data: Bundle, onOutput: (File) -> Unit): RemoteWave {
+        val timing = if (BuildConfig.EXPORT_DIAGNOSTICS) ExportTiming() else null
         check(android.app.Application.getProcessName() == "$packageName:wav")
         val name = checkNotNull(data.getString("file"))
         val file = File(File(filesDir, "wav"), name)
@@ -112,11 +114,13 @@ class RenderService : Service() {
         val player = Kortholt.player(applicationContext)
         (player as? PdInitializer)?.initializePd()
         check(NativeSequencer.registerEffects() && NativeSequencer.registerPerformance())
+        timing?.mark("init")
         // A service process may be reused. Each request gets a new patch and its own DSP history.
         try {
             withContext(NonCancellable) {
                 check(player.openPatch(R.raw.dmach, patch, extractZip = true))
             }
+            timing?.mark("open")
             kotlin.coroutines.coroutineContext.ensureActive()
             (player as PresetSink).commitPreset(
                 checkNotNull(data.getStringArray("names")),
@@ -125,6 +129,7 @@ class RenderService : Service() {
                 edit = false
             )
             val tails = data.getBoolean("tails")
+            timing?.mark("preset")
             val frames = (player as FrameWavePlayer).renderPattern(
                 file,
                 data.getInt("steps"),
@@ -132,10 +137,13 @@ class RenderService : Service() {
                 tails,
                 quality
             )
+            timing?.mark("dspWrite")
             kotlin.coroutines.coroutineContext.ensureActive()
             return RemoteWave(frames, tails && NativeSequencer.modalEchoPending())
         } finally {
             withContext(NonCancellable) { check(player.closePatch()) }
+            timing?.mark("close")
+            timing?.report("service", file)
         }
     }
 

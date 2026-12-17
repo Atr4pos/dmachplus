@@ -27,12 +27,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,22 +43,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -70,10 +79,13 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -179,6 +191,9 @@ internal fun LiveSurface(
     }
     // Machine supplies the 2 dp start inset. Mirror it on the right.
     val endInset = 2.dp
+    val padInset = 4.dp
+    // Machine's start inset mirrors endInset. Round the two layout paddings separately.
+    val rollExtension = with(LocalDensity.current) { (endInset.roundToPx() + padInset.roundToPx()).toDp() }
     BoxWithConstraints(Modifier.fillMaxSize().padding(end = endInset)) {
         val instrumentHeight = minOf(80.dp, maxHeight * .28f)
         val gap = 2.dp
@@ -483,7 +498,7 @@ internal fun LiveSurface(
                         Modifier.background(
                             livePadBlueGray,
                             livePadShape
-                        ).padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 2.dp)
+                        ).padding(start = padInset, top = 4.dp, end = 4.dp, bottom = 2.dp)
                     } else {
                         Modifier
                     }
@@ -543,9 +558,13 @@ internal fun LiveSurface(
                 )
             }
             if (retracted) {
+                val switches = remember(state.presetKey) { LiveSwitchPair() }
+                val switchGap = 4.dp
+                val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 Row(
-                    Modifier.fillMaxSize().padding(end = tabWidth + 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Modifier.fillMaxSize().padding(end = tabWidth + 4.dp)
+                        .liveSwitchInput(switches, rollExtension, switchGap, rtl),
+                    horizontalArrangement = Arrangement.spacedBy(switchGap)
                 ) {
                     for (random in listOf(false, true)) {
                         val heldTarget = if (random) randomTarget else rollTarget
@@ -580,7 +599,7 @@ internal fun LiveSurface(
                                 release
                             },
                             modifier = Modifier.weight(1f),
-                            toggleHold = true
+                            switch = if (random) switches.random else switches.roll
                         ) {
                             Text(
                                 if (random) "RND" else "ROLL",
@@ -673,6 +692,48 @@ internal fun LiveSurface(
     }
 }
 
+private fun Modifier.liveBackground(shape: Shape, color: () -> Color) = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    onDrawBehind { drawOutline(outline, color()) }
+}
+
+// Expand only the input layer into the start margin. The row still measures its original weights.
+private fun Modifier.liveSwitchInput(pair: LiveSwitchPair, inset: Dp, gap: Dp, rtl: Boolean) =
+    layout { measurable, constraints ->
+        val extra = inset.roundToPx()
+        val row = measurable.measure(constraints.offset(horizontal = extra))
+        layout(row.width - extra, row.height) { row.placeRelative(-extra, 0) }
+    }.pointerInput(pair, inset, gap, rtl) {
+        val margin = inset.roundToPx()
+        val spacing = gap.roundToPx()
+        val slop = viewConfiguration.touchSlop
+        try {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    for (touch in event.changes) {
+                        val x = if (rtl) size.width - touch.position.x else touch.position.x
+                        val handled = pair.contact(
+                            touch.id.value,
+                            touch.previousPressed,
+                            touch.pressed,
+                            touch.isConsumed,
+                            x,
+                            touch.position.y,
+                            size.height,
+                            margin,
+                            spacing,
+                            slop
+                        )
+                        if (handled) touch.consume()
+                    }
+                }
+            }
+        } finally {
+            pair.cancel()
+        }
+    }.padding(start = inset)
+
 @Composable
 private fun LivePerformancePad(
     label: String,
@@ -682,10 +743,11 @@ private fun LivePerformancePad(
     onDown: (() -> Long) -> (() -> Unit),
     modifier: Modifier = Modifier,
     onCancel: () -> Unit = {},
-    toggleHold: Boolean = false,
+    switch: LiveSwitchHold? = null,
     light: @Composable () -> Unit
 ) {
     val press by rememberUpdatedState(onDown)
+    val toggleHold = switch != null
     val cancel by rememberUpdatedState(onCancel)
     val fade = remember(presetKey) { Animatable(0f) }
     var held by remember(presetKey) { mutableStateOf(false) }
@@ -703,13 +765,59 @@ private fun LivePerformancePad(
             if (!held) fade.animateTo(0f, tween(500, easing = LinearEasing))
         }
     }
-    val flash = when {
+    fun flash() = when {
         held || accessibleRelease != null -> 1f
         !toggleHold -> fade.value
         else -> 0f
     }
     val colors = MaterialTheme.colorScheme
-    val fill = lerp(face, colors.secondary, flash)
+    val fill = { lerp(face, colors.secondary, flash()) }
+    val input = if (switch != null) {
+        DisposableEffect(switch, enabled) {
+            if (enabled) {
+                switch.start = {
+                    accessibleRelease?.invoke()
+                    accessibleRelease = null
+                    val stop = press { 0L }
+                    held = true
+                    val release: () -> Unit = {
+                        held = false
+                        stop()
+                    }
+                    release
+                }
+            }
+            onDispose {
+                switch.start = null
+                switch.cancel()
+            }
+        }
+        Modifier.onSizeChanged { switch.width = it.width }
+    } else {
+        Modifier.pointerInput(presetKey, enabled) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                accessibleRelease?.invoke()
+                accessibleRelease = null
+                presses++
+                held = true
+                val cancelPress = cancel
+                var upTime: Long? = null
+                val release = press { (upTime ?: SystemClock.uptimeMillis()) - down.uptimeMillis }
+                try {
+                    val up = waitForUpOrCancellation()
+                    upTime = up?.uptimeMillis
+                    up?.consume()
+                } finally {
+                    held = false
+                    if (upTime == null) cancelPress()
+                    release()
+                }
+            }
+        }
+    }
     Column(
         modifier.fillMaxHeight().alpha(if (enabled) 1f else .45f).semantics(mergeDescendants = true) {
             role = if (toggleHold) Role.Switch else Role.Button
@@ -727,43 +835,19 @@ private fun LivePerformancePad(
                 }
                 true
             }
-        }.pointerInput(presetKey, enabled) {
-            if (enabled) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    accessibleRelease?.invoke()
-                    accessibleRelease = null
-                    presses++
-                    held = true
-                    val cancelPress = cancel
-                    var upTime: Long? = null
-                    val release = press { (upTime ?: SystemClock.uptimeMillis()) - down.uptimeMillis }
-                    try {
-                        val up = waitForUpOrCancellation()
-                        upTime = up?.uptimeMillis
-                        up?.consume()
-                    } finally {
-                        held = false
-                        if (upTime == null) cancelPress()
-                        release()
-                    }
-                }
-            }
-        },
+        }.then(input),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
-            Modifier.weight(1f).fillMaxWidth().background(fill, livePadShape).padding(top = 6.dp),
+            Modifier.weight(1f).fillMaxWidth().liveBackground(livePadShape, fill).padding(top = 6.dp),
             contentAlignment = Alignment.TopCenter
         ) { light() }
-        Text(
+        BasicText(
             text = label,
-            modifier = Modifier.background(fill, RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+            modifier = Modifier.liveBackground(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp), fill)
                 .padding(horizontal = 4.dp, vertical = 1.dp),
-            color = lerp(colors.onSurface, colors.onSecondary, flash),
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
-            fontSize = 10.sp,
+            color = { lerp(colors.onSurface, colors.onSecondary, flash()) },
+            style = LocalTextStyle.current.copy(fontWeight = FontWeight.Normal, fontSize = 10.sp),
             maxLines = 1
         )
     }
@@ -1038,36 +1122,32 @@ private fun LiveVoicePlate(
             }
         }
     }
-    val flash = if (pressed) 1f else releaseFlash.value
+    val releaseInk by remember(releaseFlash, selected, colors) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            when {
+                releaseFlash.value >= .5f -> colors.onPrimary
+                selected && releaseFlash.value == 0f -> colors.secondary
+                else -> colors.onSurface
+            }
+        }
+    }
     val shape = MaterialTheme.shapes.small
     VoicePlateLabel(
         voice,
         when {
             velocityLabel != null -> colors.onSecondary
-            flash >= .5f -> colors.onPrimary
-            selected && flash == 0f -> colors.secondary
-            else -> colors.onSurface
+            pressed -> colors.onPrimary
+            else -> releaseInk
         },
-        modifier.background(
-            if (velocityLabel !=
-                null
-            ) {
-                lerp(
-                    colors.surfaceContainerHigh,
-                    colors.secondary,
-                    if (velocityLabel ==
-                        LIVE_VELOCITY_HINT
-                    ) {
-                        hintPulse.value
-                    } else {
-                        1f
-                    }
-                )
+        modifier.liveBackground(shape) {
+            if (velocityLabel != null) {
+                val pulse = if (velocityLabel == LIVE_VELOCITY_HINT) hintPulse.value else 1f
+                lerp(colors.surfaceContainerHigh, colors.secondary, pulse)
             } else {
+                val flash = if (pressed) 1f else releaseFlash.value
                 lerp(if (muted) MutedChannel else colors.surfaceContainerHigh, colors.primary, flash)
-            },
-            shape
-        )
+            }
+        }
             .border(1.dp, if (selected) colors.secondary else colors.outline, shape)
             .semantics {
                 role = Role.Button
@@ -1099,7 +1179,7 @@ internal fun VoicePlateLabel(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (feedbackLabel != null) {
-            androidx.compose.foundation.text.BasicText(
+            BasicText(
                 feedbackLabel,
                 style = LocalTextStyle.current.copy(color = ink),
                 autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(5.sp, 16.sp, .25.sp),
