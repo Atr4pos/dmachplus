@@ -13,9 +13,12 @@ We wanted something you could pick up for a quick jam or spend an evening explor
 Do what you wanna do whenever, wherever!
 
 Sequencer mode is your starting point in your musical journey
-{placeholder for Sequencer UI picture}
+
+![DMach+ Sequencer showing eight tracks and a 16-step grid](docs/images/sequencer.jpg)
+
 Live mode transforms your presets into live performance instruments
-{placeholder for Live mode UI picture}
+
+![DMach+ Live mode with performance pads, track controls and recording](docs/images/live.jpg)
 
 ## Features included in DMach+ 
 
