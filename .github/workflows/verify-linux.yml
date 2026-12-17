@@ -42,7 +42,8 @@ jobs:
           java -version
           python --version
           test -x ./gradlew
-          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.1.13356709' 'cmake;3.22.1'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.1.13356709' 'cmake;3.22.1'
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
           echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle" >> "$GITHUB_ENV"
           echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
