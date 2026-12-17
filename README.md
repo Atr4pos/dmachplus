@@ -43,7 +43,7 @@ From the project root on Windows, run
 .\gradlew.bat :app:assembleDebug
 ```
 
-On Linux, use `./gradlew :app:assembleDebug`. We haven’t verified a clean Linux checkout yet. The first build needs internet access to download Gradle and dependencies unless they’re already cached.
+On Linux, use `./gradlew :app:assembleDebug`. A clean Ubuntu 24.04 build passed on GitHub Actions. The first build needs internet access to download Gradle and dependencies unless they’re already cached.
 
 Install the Debug APK from `app/build/outputs/apk/debug/` on your device. You can also open the project root in Android Studio and run the app module with the Debug variant.
 
