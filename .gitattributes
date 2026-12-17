@@ -1,0 +1,8 @@
+# Auto detect text files and perform LF normalization
+* text=auto
+
+# Preserve upstream bytes checked by BassPatchTests on every host.
+app/src/main/pd/808_state.pd text eol=lf
+app/src/main/pd/blocksize_in_ms.pd text eol=lf
+app/src/main/pd/linear_pan~.pd text eol=lf
+app/src/main/pd/pan_core~.pd text eol=lf

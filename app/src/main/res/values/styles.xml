@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.App" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowTranslucentNavigation">true</item>
+        <item name="android:windowBackground">#1f2426</item>
+        <item name="android:soundEffectsEnabled">false</item>
+    </style>
+
+</resources>

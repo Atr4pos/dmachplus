@@ -1,0 +1,16 @@
+Big Bottom by gur_shulman, v1.1.7
+https://patchstorage.com/big-bottom/
+
+The upstream README declares:
+WTFPL - Do What The F*ck You Want To Public License.
+
+DMach adapts bigbottom-voice.pd and the wavetable initializer/output rack in main.pd.
+Changes: isolated dmbb_ namespace, runtime sample-rate filter coefficients/ceiling,
+four-voice native mono/unison/poly allocation, app-owned controls/presets and shared modulation,
+short reset fade, stereo balance and removal of internal-LFO sync messages.
+Organelle UI/controllers, filesystem autosave, internal LFO, upstream allocator
+and dedicated reverb are omitted. Output compressor, chorus and low boost are removed.
+Output drive, analog drift and per-voice sleeping remain.
+
+Original archive SHA256:
+29E3A60EF2B28697DD857842E9D23FFE03F7716EAAAB1344BC8D16562D8A5029

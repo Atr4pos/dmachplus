@@ -1,0 +1,13 @@
+#N canvas 0 0 640 360 10;
+#X obj 20 20 r syn;
+#X obj 20 60 route 37 50;
+#X obj 160 100 expr min(4 \, int(\$f1*5))-1;
+#X obj 160 140 t f f;
+#X obj 20 190 dmach-resonance \$1;
+#X obj 160 240 s \$1-mode;
+#X connect 0 0 1 0;
+#X connect 1 0 4 0;
+#X connect 1 1 2 0;
+#X connect 2 0 3 0;
+#X connect 3 1 4 1;
+#X connect 3 0 5 0;

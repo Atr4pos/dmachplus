@@ -1,0 +1,17 @@
+{
+  "branch": "main",
+  "adaptationDate": "2026-11-20",
+  "modifications": "DMACH sample-rate, capacity, cached input-filter updates and denormal fixes; see docs/records/effects.md",
+  "commit": "86f02e431136a7f5c96a872b99b7115b7e133e05",
+  "repository": "https://github.com/ValleyAudio/ValleyRackFree",
+  "upstreamPaths": [
+    "src/Plateau/Dattorro.cpp",
+    "src/Plateau/Dattorro.hpp",
+    "src/dsp/delays/AllpassFilter.hpp",
+    "src/dsp/delays/InterpDelay.hpp",
+    "src/dsp/filters/OnePoleFilters.cpp",
+    "src/dsp/filters/OnePoleFilters.hpp",
+    "src/dsp/modulation/LFO.hpp",
+    "src/utilities/Utilities.hpp"
+  ]
+}

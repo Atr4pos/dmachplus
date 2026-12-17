@@ -1,0 +1,1411 @@
+package atrapos.dmach.machine.ui
+
+import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import atrapos.dmach.R
+import atrapos.dmach.core.AppIcons
+import atrapos.dmach.data.BassPitch
+import atrapos.dmach.data.FocusEffect
+import atrapos.dmach.data.Patch
+import atrapos.dmach.data.PresetKey
+import atrapos.dmach.data.Synth
+import atrapos.dmach.machine.state.Action
+import atrapos.dmach.machine.state.ChangeEffectsAction
+import atrapos.dmach.machine.state.ChannelTapAction
+import atrapos.dmach.machine.state.DrumHitAction
+import atrapos.dmach.machine.state.DrumHitGesture
+import atrapos.dmach.machine.state.LiveDrumAction
+import atrapos.dmach.machine.state.LiveNotesAction
+import atrapos.dmach.machine.state.SelectChannelAction
+import atrapos.dmach.machine.state.TrackVolumeAction
+import atrapos.dmach.machine.state.ViewState
+import atrapos.dmach.machine.state.VoiceSends
+import atrapos.dmach.playback.NativeSequencer
+import atrapos.dmach.playback.RatchetCommand
+import atrapos.dmach.theme.MutedChannel
+import kotlin.math.roundToInt
+
+private const val PITCH_BEND_RANGE_CENTS = 200f
+private val channelNameFontSize = 11.5.sp
+private val livePadBlueGray = Color(0xFF849197)
+private val livePadShape = RoundedCornerShape(4.dp)
+
+private val livePadNames = listOf("BD", "SD", "CLP", "TOM", "COW", "HH", "BASS", "POLY")
+
+internal class LiveNoteContacts {
+    private var pad: Int? = null
+    private var keys: List<Int> = emptyList()
+
+    fun padChanged(note: Int?): List<Int> {
+        pad = note
+        if (note == null || note in keys) return if (keys.size <= 8) keys else keys.takeLast(8)
+        return (keys + note).takeLast(8)
+    }
+
+    fun keysChanged(notes: List<Int>): List<Int> {
+        // syncNotes supplies a fresh snapshot of distinct pitches. Keep all keys
+        // until merging the pad, which takes precedence only on key changes.
+        keys = notes
+        val held = pad ?: return if (notes.size <= 8) notes else notes.takeLast(8)
+        return (listOf(held) + notes).distinct().takeLast(8)
+    }
+}
+
+private val liveSendEffects = listOf(
+    FocusEffect.PLATEAU to "Rev",
+    FocusEffect.DELAY to "Dly",
+    FocusEffect.SAT to "Sat",
+    FocusEffect.MODAL to "Mod"
+)
+
+@Composable
+internal fun LiveSurface(
+    state: ViewState,
+    channel: Int,
+    playhead: SequencerPlayhead,
+    retracted: Boolean,
+    recorder: LiveRecorder,
+    onToggle: () -> Unit,
+    toolbarWidth: Dp,
+    toolbarHeight: Dp,
+    onRatchetRate: (Int, Int) -> Unit,
+    onRatchetCommand: (Int, RatchetCommand, Int) -> Unit,
+    onAction: (Action) -> Unit
+) {
+    val octaves = remember { Array(sequencerChannelOrder.size) { mutableIntStateOf(0) } }
+    var armedMask by remember(state.presetKey) { mutableIntStateOf(0) }
+    var overdubMask by remember(state.presetKey) { mutableIntStateOf(0) }
+    var editingSend by remember(state.presetKey) { mutableStateOf<Pair<Int, FocusEffect>?>(null) }
+    val auditions = remember { Array(sequencerChannelOrder.size) { mutableIntStateOf(0) } }
+    val triggerPulses = remember { Array(sequencerChannelOrder.size) { mutableIntStateOf(0) } }
+    val voicePadPresses = remember { Array(sequencerChannelOrder.size) { mutableStateOf(false) } }
+    val noteContacts = remember(state.presetKey, state.lfoSource) { Array(2) { LiveNoteContacts() } }
+    val ratchetArms = remember { Array(8) { mutableStateOf(false) } }
+    val ratchetLatches = remember { Array(8) { mutableStateOf(false) } }
+    val randomArms = remember { Array(8) { mutableStateOf(false) } }
+
+    var rollTarget by remember(state.presetKey) { mutableStateOf<Int?>(null) }
+    var randomTarget by remember(state.presetKey) { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
+    val currentState by rememberUpdatedState(state)
+    val dispatchRatchet by rememberUpdatedState(onRatchetCommand)
+    val gestures = remember(state.presetKey) {
+        Array(sequencerChannelOrder.size) { voice ->
+            LivePerformanceGesture(scope) { command ->
+                dispatchRatchet(voice, command, currentState.performance.tracks[voice].ratchetRate)
+            }
+        }
+    }
+    var resumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        resumed = true
+        onPauseOrDispose { resumed = false }
+    }
+    // Machine supplies the 2 dp start inset. Mirror it on the right.
+    val endInset = 2.dp
+    BoxWithConstraints(Modifier.fillMaxSize().padding(end = endInset)) {
+        val instrumentHeight = minOf(80.dp, maxHeight * .28f)
+        val gap = 2.dp
+        val stepEdgeGap = 4.dp
+        val tabWidth = minOf(44.dp, maxWidth * .12f)
+        val tabEndPadding = 6.dp - endInset
+        val stripWidth = minOf(78.dp, maxWidth * .1f)
+        val instrumentWidth = (maxWidth - stripWidth - gap - tabWidth - tabEndPadding).coerceAtLeast(0.dp)
+        val tabHeight = minOf(26.dp, maxHeight * .09f) * .67f
+        val centeredWidth = maxWidth - (toolbarWidth + gap) * 2
+        val besideToolbar = centeredWidth >= 364.dp
+        val switchGroupBudget = if (besideToolbar) minOf(toolbarWidth, 100.dp) else minOf(maxWidth * .2f, 100.dp)
+        val padsWidth = if (besideToolbar) toolbarWidth else minOf(toolbarWidth, maxWidth * .22f)
+        val panelStart = padsWidth + gap
+        val panelTop = if (besideToolbar) 0.dp else toolbarHeight + gap
+        val panelHeight = (maxHeight - panelTop - instrumentHeight - gap).coerceAtLeast(0.dp)
+        val rowHeight = panelHeight / sequencerChannelOrder.size
+        val knobWidth = minOf(26.dp, maxWidth * .04f, rowHeight)
+        val fxGroupGap = 3.dp
+        val sendGap = 2.dp
+        val recordToVolGap = 3.dp
+        val mixerGap = 4.dp
+        val panToTriggerGap = 3.dp
+        val nameStyle = LocalTextStyle.current.copy(fontSize = channelNameFontSize)
+        val textMeasurer = rememberTextMeasurer()
+        val widestNamePx = remember(textMeasurer, nameStyle) {
+            ChannelName.entries.maxOf { channel ->
+                textMeasurer.measure(channel.name, style = nameStyle, maxLines = 1).size.width
+            }
+        }
+        // VoicePlateLabel adds two 3 dp insets, a 5 dp double line and 1 dp clearance.
+        val channelSelectionWidth = with(LocalDensity.current) { widestNamePx.toDp() } + 12.dp
+        val preferredStepStripWidth = 14.dp * Patch.PAGE_STEPS + liveStepGap * (Patch.PAGE_STEPS - 1)
+        val rowEndGap = 16.dp
+        val rowBudget = (maxWidth - panelStart - (rowEndGap - endInset)).coerceAtLeast(0.dp)
+        val switchWidth = minOf(26.dp, switchGroupBudget * .28f)
+        val sendGaps = sendGap * (liveSendEffects.size - 1)
+        val voiceToDivisionGap = 3.dp
+        val rightGaps = stepEdgeGap + ratchetToRandomGap + voiceToDivisionGap + fxGroupGap + sendGaps
+        val preferredRightWidth = switchWidth * 2 + knobWidth * (1 + liveSendEffects.size) + rightGaps
+        val available = (rowBudget - preferredRightWidth + knobWidth + sendGap).coerceAtLeast(0.dp)
+        val recordWidth = minOf(28.dp, rowHeight, available * .07f)
+        val leftControlsWidth = 1.dp + recordWidth +
+            knobWidth * 2 + recordToVolGap + mixerGap + panToTriggerGap + channelSelectionWidth + stepEdgeGap
+        val preferredPanelWidth = leftControlsWidth + preferredStepStripWidth
+        // Share a width shortfall across the trailing controls before compressing steps further.
+        val reduction = (preferredPanelWidth + preferredRightWidth - rowBudget).coerceAtLeast(0.dp) /
+            (3 + liveSendEffects.size)
+        val rateWidth = (knobWidth - reduction).coerceAtLeast(minOf(22.dp, knobWidth))
+        val ratchetSwitchWidth = (switchWidth - reduction).coerceAtLeast(minOf(22.dp, switchWidth))
+        val controlsWidth = ratchetSwitchWidth * 2 + ratchetToRandomGap
+        val rightWidth = fxGroupGap + rateWidth * liveSendEffects.size + sendGaps + stepEdgeGap + controlsWidth
+        val panelWidth = (rowBudget - rightWidth).coerceAtLeast(0.dp)
+        val colors = MaterialTheme.colorScheme
+        val channelPanel = remember { LiveChannelPanel() }
+        Column(
+            Modifier.align(Alignment.TopStart).offset(x = panelStart, y = panelTop)
+                .size(panelWidth + rightWidth, panelHeight).background(colors.surface)
+                .onGloballyPositioned { channelPanel.layout = it }
+                .liveChannelSelectionInput(channelPanel, state.presetKey, resumed)
+        ) {
+            for (voice in sequencerChannelOrder) {
+                var feedbackStep by remember(state.presetKey) { mutableIntStateOf(-1) }
+                var velocityLabel by remember(state.presetKey) { mutableStateOf<String?>(null) }
+                val rate = state.performance.tracks[voice].ratchetRate
+                var ratchetArmed by ratchetArms[voice]
+                var ratchetLatched by ratchetLatches[voice]
+                var randomArmed by randomArms[voice]
+                var ratchetHolds by remember { mutableIntStateOf(0) }
+                val available = resumed && voice !in state.mutedChannels
+                val performing = available && state.isPlaying
+                val canRatchet = ratchetArmed && performing
+                val gesture = gestures[voice]
+                DisposableEffect(gesture, performing) {
+                    onDispose { gesture.cancel() }
+                }
+                DisposableEffect(gesture, canRatchet) {
+                    onDispose {
+                        if (canRatchet) {
+                            gesture.cancel()
+                            dispatchRatchet(voice, RatchetCommand.CLEAR, rate)
+                        }
+                    }
+                }
+                // Arm before Play can start the metro, even when focus is still pending.
+                DisposableEffect(gesture, available) {
+                    if (available && randomArmed) dispatchRatchet(voice, RatchetCommand.RANDOM_START, rate)
+                    onDispose {
+                        if (available && randomArmed) dispatchRatchet(voice, RatchetCommand.RANDOM_END, rate)
+                    }
+                }
+                val holdRatchet: (Boolean) -> Unit = { held ->
+                    val wasHeld = ratchetHolds > 0
+                    ratchetHolds += if (held) 1 else -1
+                    if (wasHeld != (ratchetHolds > 0)) {
+                        val command = if (held) RatchetCommand.STEP_HOLD else RatchetCommand.STEP_RELEASE
+                        dispatchRatchet(voice, command, rate)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        Modifier.width(panelWidth).fillMaxHeight()
+                            .padding(start = 1.dp, top = 1.dp, bottom = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val selected = voice == channel
+                        val bit = 1 shl voice
+                        RecordButton(
+                            voice,
+                            armedMask and bit != 0,
+                            overdubMask and bit != 0,
+                            onTap = {
+                                armedMask = armedMask xor bit
+                                overdubMask = overdubMask and bit.inv()
+                            },
+                            onHold = if (voice >= 6) ({ overdubMask = overdubMask xor bit }) else null,
+                            modifier = Modifier.width(recordWidth).fillMaxHeight(.85f)
+                        )
+                        Spacer(Modifier.width(recordToVolGap))
+                        androidx.compose.runtime.key(state.lfoSource) {
+                            LiveMixerControls(voice, state, onAction, knobWidth, mixerGap)
+                        }
+                        Spacer(Modifier.width(panToTriggerGap))
+                        LiveVoicePlate(
+                            channelPanel,
+                            voice,
+                            selected,
+                            voicePadPresses[voice].value,
+                            triggerPulses[voice].intValue,
+                            voice in state.mutedChannels,
+                            { if (!selected) onAction(SelectChannelAction(voice)) },
+                            { onAction(ChannelTapAction(voice, SystemClock.uptimeMillis())) },
+                            Modifier.width(channelSelectionWidth).fillMaxHeight(.85f),
+                            velocityLabel
+                        )
+                        Spacer(Modifier.width(voiceToDivisionGap))
+                        androidx.compose.runtime.key(state.lfoSource) {
+                            LiveDivisionKnob(
+                                voice = voice,
+                                rate = rate,
+                                presetKey = state.presetKey,
+                                onRate = { channel, next ->
+                                    onRatchetCommand(channel, RatchetCommand.RATE, next)
+                                    onRatchetRate(channel, next)
+                                },
+                                modifier = Modifier.width(rateWidth).fillMaxHeight()
+                            )
+                        }
+                        Spacer(Modifier.width(stepEdgeGap))
+                        LiveStepStrip(
+                            channel = voice,
+                            state = state,
+                            playhead = playhead,
+                            ratchetEnabled = canRatchet,
+                            onRatchetHoldChange = holdRatchet,
+                            onVelocityFeedback = { step, label ->
+                                if (label != null || step == feedbackStep) {
+                                    feedbackStep = step
+                                    velocityLabel = label
+                                }
+                            },
+                            onAction = onAction,
+                            modifier = Modifier.weight(1f).fillMaxHeight(.9f)
+                        )
+                    }
+                    Spacer(Modifier.width(fxGroupGap))
+                    val sends = state.voiceSends.getOrElse(voice) { VoiceSends() }
+                    val sendSlot = Modifier.width(rateWidth).fillMaxHeight()
+                    liveSendEffects.forEachIndexed { index, (effect, label) ->
+                        if (index > 0) Spacer(Modifier.width(sendGap))
+                        androidx.compose.runtime.key(state.lfoSource) {
+                            LiveSendKnob(
+                                label = label,
+                                bypassed = state.bypassedEffects and effect.bypassBit != 0,
+                                voice = voice,
+                                presetKey = state.presetKey,
+                                value = sends[effect],
+                                onChange = { onAction(ChangeEffectsAction(effect, -1, it, voice)) },
+                                onOpen = { if (resumed) editingSend = voice to effect },
+                                modifier = sendSlot
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(stepEdgeGap))
+                    LiveRatchetControls(
+                        voice = voice,
+                        armed = ratchetArmed,
+                        latched = ratchetLatched,
+                        onLatch = {
+                            ratchetArmed = true
+                            ratchetLatched = true
+                        },
+                        randomArmed = randomArmed,
+                        onRandomChange = { armed ->
+                            randomArmed = armed
+                            if (available) {
+                                val command = if (armed) RatchetCommand.RANDOM_START else RatchetCommand.RANDOM_END
+                                dispatchRatchet(voice, command, rate)
+                            }
+                        },
+                        randomHeld = randomTarget == voice,
+                        playhead = playhead,
+                        onArmedChange = {
+                            ratchetArmed = it
+                            ratchetLatched = false
+                        },
+                        modifier = Modifier.width(controlsWidth).fillMaxHeight().padding(vertical = 1.dp)
+                    )
+                }
+            }
+        }
+        var heldPadVoice by remember(state.presetKey) { mutableStateOf<Int?>(null) }
+        val padVoice = heldPadVoice ?: channel
+        LiveVoicePads(
+            state,
+            padVoice,
+            onAction,
+            Modifier.align(Alignment.TopStart).offset(y = toolbarHeight)
+                .size(padsWidth, (maxHeight - toolbarHeight - instrumentHeight).coerceAtLeast(0.dp))
+                .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                .holdLiveTarget(state.presetKey, padVoice) { heldPadVoice = it }
+        )
+        var heldInstrument by remember(state.presetKey) { mutableStateOf<Pair<Int, Int>?>(null) }
+        val target = heldInstrument ?: (channel to octaves[channel].intValue)
+        val instrumentVoice = target.first
+        val voicePerformanceButton: @Composable (Int, Modifier) -> Unit = { voice, buttonModifier ->
+            val gesture = gestures[voice]
+            LivePerformancePad(
+                livePadNames[voice],
+                if (voice == 7 || voice == 5) colors.surface else colors.surfaceContainerHigh,
+                state.presetKey,
+                resumed,
+                onDown = { elapsed ->
+                    voicePadPresses[voice].value = true
+                    triggerPulses[voice].intValue++
+                    val performing = state.isPlaying && voice !in state.mutedChannels
+                    val ratchet = ratchetArms[voice].value
+                    val effectRelease = if (performing) {
+                        gesture.press(
+                            ratchet = ratchet,
+                            latched = ratchet && ratchetLatches[voice].value,
+                            random = randomArms[voice].value,
+                            elapsedMillis = elapsed
+                        )
+                    } else {
+                        null
+                    }
+                    val record = performing && armedMask and (1 shl voice) != 0
+                    val pitch = livePitchOffset(voice, octaves[voice].intValue)
+                    if (effectRelease == null) {
+                        when {
+                            voice >= 6 -> onAction(
+                                LiveNotesAction(
+                                    voice,
+                                    listOf(pitch),
+                                    record,
+                                    overdubMask and (1 shl voice) != 0,
+                                    true,
+                                    soundingNotes = noteContacts[voice - 6].padChanged(pitch)
+                                )
+                            )
+                            record -> onAction(DrumHitAction(voice, state.presetKey, DrumHitGesture.TAP, pitch))
+                            else -> onAction(LiveDrumAction(voice, pitch))
+                        }
+                    }
+                    val release: () -> Unit = {
+                        voicePadPresses[voice].value = false
+                        when {
+                            effectRelease != null -> effectRelease()
+                            voice >= 6 -> onAction(
+                                LiveNotesAction(
+                                    voice,
+                                    emptyList(),
+                                    soundingNotes = noteContacts[voice - 6].padChanged(null)
+                                )
+                            )
+                            else -> Unit // A side-pad tap never owns the mini-key fill.
+                        }
+                    }
+                    release
+                },
+                modifier = buttonModifier,
+                onCancel = gesture::cancel
+            ) {
+                LiveLaneLamp(
+                    voice,
+                    playhead,
+                    auditions[voice].intValue,
+                    triggerPulses[voice].intValue,
+                    voice == channel,
+                    Modifier.padding(top = 2.dp).size(15.dp)
+                )
+            }
+        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(instrumentHeight)
+                .then(
+                    if (retracted) {
+                        Modifier.background(
+                            livePadBlueGray,
+                            livePadShape
+                        ).padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 2.dp)
+                    } else {
+                        Modifier
+                    }
+                )
+                .holdLiveTarget(state.presetKey, target) { heldInstrument = it }
+        ) {
+            Column(
+                Modifier.align(Alignment.CenterEnd).padding(end = if (retracted) 0.dp else tabEndPadding)
+                    .size(tabWidth, instrumentHeight)
+            ) {
+                if (retracted) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        val side = minOf(tabWidth, (instrumentHeight - tabHeight - 10.dp).coerceAtLeast(0.dp))
+                        LiveRecordingButton(recorder, Modifier.offset(y = (-2).dp).size(side))
+                    }
+                } else {
+                    var octave by octaves[instrumentVoice]
+                    voicePerformanceButton(instrumentVoice, Modifier.fillMaxWidth().weight(2f))
+                    for (shift in listOf(1, -1)) {
+                        val enabled = canShiftLiveOctave(instrumentVoice, octave, shift)
+                        val description = stringResource(
+                            if (shift > 0) R.string.live_octave_up else R.string.live_octave_down
+                        )
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth().padding(vertical = 1.dp)
+                                .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small)
+                                .clickable(enabled = enabled, role = Role.Button) { octave += shift }
+                                .semantics { contentDescription = description },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (shift > 0) "Oct +" else "Oct −",
+                                color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+                if (!retracted) {
+                    LiveRecordingButton(
+                        recorder,
+                        Modifier.size(tabHeight).align(Alignment.CenterHorizontally),
+                        compact = true
+                    )
+                }
+                IconButton(
+                    icon = AppIcons.keyboard,
+                    description = if (retracted) R.string.live_restore else R.string.live_retract,
+                    selected = !retracted,
+                    unselectedBackground = if (retracted) colors.surfaceContainerHigh else Color.Transparent,
+                    modifier = Modifier.fillMaxWidth().height(tabHeight)
+                        .then(
+                            if (retracted) Modifier.background(colors.surfaceContainerHigh, livePadShape) else Modifier
+                        ),
+                    iconPadding = 0.dp,
+                    onClick = onToggle
+                )
+            }
+            if (retracted) {
+                Row(
+                    Modifier.fillMaxSize().padding(end = tabWidth + 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (random in listOf(false, true)) {
+                        val heldTarget = if (random) randomTarget else rollTarget
+                        val targetVoice = heldTarget ?: channel
+                        val enabled = resumed && state.isPlaying && targetVoice !in state.mutedChannels
+                        LivePerformancePad(
+                            livePadNames[targetVoice],
+                            colors.surfaceContainerHigh,
+                            state.presetKey,
+                            enabled,
+                            onDown = {
+                                val voice = channel
+                                if (random) randomTarget = voice else rollTarget = voice
+                                dispatchRatchet(
+                                    voice,
+                                    if (random) RatchetCommand.DIRECT_RANDOM_HOLD else RatchetCommand.DIRECT_HOLD,
+                                    currentState.performance.tracks[voice].ratchetRate
+                                )
+                                val release: () -> Unit = {
+                                    val command = if (random) {
+                                        RatchetCommand.DIRECT_RANDOM_RELEASE
+                                    } else {
+                                        RatchetCommand.DIRECT_RELEASE
+                                    }
+                                    dispatchRatchet(
+                                        voice,
+                                        command,
+                                        currentState.performance.tracks[voice].ratchetRate
+                                    )
+                                    if (random) randomTarget = null else rollTarget = null
+                                }
+                                release
+                            },
+                            modifier = Modifier.weight(1f),
+                            toggleHold = true
+                        ) {
+                            Text(
+                                if (random) "RND" else "ROLL",
+                                fontSize = 10.sp,
+                                color = if (heldTarget == null) colors.onSurface else colors.onSecondary
+                            )
+                        }
+                    }
+                    Row(
+                        Modifier.weight(13f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (voice in sequencerChannelOrder) {
+                            voicePerformanceButton(voice, Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                val stripPadding = 2.dp
+                val stripGap = 2.dp
+                val halfStripWidth = (stripWidth - stripPadding * 2 - stripGap).coerceAtLeast(0.dp) / 2
+                val pitchExtraWidth = minOf(6.dp, halfStripWidth / 2)
+                Row(
+                    Modifier.align(Alignment.CenterStart).width(stripWidth).fillMaxHeight()
+                        .padding(horizontal = stripPadding),
+                    horizontalArrangement = Arrangement.spacedBy(stripGap)
+                ) {
+                    androidx.compose.runtime.key(instrumentVoice) {
+                        var bend by remember(instrumentVoice) { mutableFloatStateOf(.5f) }
+                        LiveTouchStrip("Pitch", bend, true, instrumentVoice, { value ->
+                            bend = value
+                            NativeSequencer.liveBend(instrumentVoice, (2f * value - 1f) * PITCH_BEND_RANGE_CENTS)
+                        }, Modifier.width(halfStripWidth + pitchExtraWidth), {
+                            bend = .5f
+                            NativeSequencer.liveBend(instrumentVoice, 0f)
+                        })
+                    }
+                    val volume = state.performance.tracks[instrumentVoice].volume
+                    androidx.compose.runtime.key(state.lfoSource) {
+                        LiveTouchStrip(
+                            "Vol",
+                            (volume * 2f).coerceIn(0f, 1f),
+                            false,
+                            instrumentVoice,
+                            { value -> onAction(TrackVolumeAction(instrumentVoice, value * .5f)) },
+                            Modifier.width(halfStripWidth - pitchExtraWidth),
+                            doubleTapToMaximum = true
+                        )
+                    }
+                }
+                androidx.compose.runtime.key(state.lfoSource) {
+                    LiveInstrument(
+                        instrumentVoice,
+                        noteContacts.getOrNull(instrumentVoice - 6),
+                        target.second,
+                        resumed,
+                        armedMask and (1 shl instrumentVoice) != 0 && instrumentVoice !in state.mutedChannels,
+                        overdubMask and (1 shl instrumentVoice) != 0,
+                        state.isPlaying,
+                        state.presetKey,
+                        onAction,
+                        { auditions[instrumentVoice].intValue++ },
+                        instrumentWidth,
+                        Modifier.align(Alignment.CenterStart)
+                            .offset(x = stripWidth)
+                            .size(instrumentWidth, instrumentHeight)
+                    )
+                }
+            }
+        }
+        editingSend?.let { (voice, effect) ->
+            Dialog(
+                onDismissRequest = { editingSend = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Column(
+                    Modifier.width(minOf(640.dp, maxWidth * .8f))
+                        .height((maxHeight - 32.dp).coerceAtLeast(0.dp))
+                        .background(colors.surfaceContainer, MaterialTheme.shapes.small)
+                        .padding(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    androidx.compose.runtime.key(state.lfoSource) {
+                        EffectsPanel(effect, voice, state, onAction, Modifier.weight(1f))
+                    }
+                    TextButton("Done", true, { editingSend = null }, Modifier.fillMaxWidth().height(32.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LivePerformancePad(
+    label: String,
+    face: Color,
+    presetKey: PresetKey,
+    enabled: Boolean,
+    onDown: (() -> Long) -> (() -> Unit),
+    modifier: Modifier = Modifier,
+    onCancel: () -> Unit = {},
+    toggleHold: Boolean = false,
+    light: @Composable () -> Unit
+) {
+    val press by rememberUpdatedState(onDown)
+    val cancel by rememberUpdatedState(onCancel)
+    val fade = remember(presetKey) { Animatable(0f) }
+    var held by remember(presetKey) { mutableStateOf(false) }
+    var accessibleRelease by remember(presetKey, enabled) { mutableStateOf<(() -> Unit)?>(null) }
+    DisposableEffect(presetKey, enabled) {
+        onDispose {
+            accessibleRelease?.invoke()
+            accessibleRelease = null
+        }
+    }
+    var presses by remember(presetKey) { mutableIntStateOf(0) }
+    LaunchedEffect(held, presses) {
+        if (!toggleHold && presses > 0) {
+            fade.snapTo(1f)
+            if (!held) fade.animateTo(0f, tween(500, easing = LinearEasing))
+        }
+    }
+    val flash = when {
+        held || accessibleRelease != null -> 1f
+        !toggleHold -> fade.value
+        else -> 0f
+    }
+    val colors = MaterialTheme.colorScheme
+    val fill = lerp(face, colors.secondary, flash)
+    Column(
+        modifier.fillMaxHeight().alpha(if (enabled) 1f else .45f).semantics(mergeDescendants = true) {
+            role = if (toggleHold) Role.Switch else Role.Button
+            if (toggleHold) toggleableState = ToggleableState(held || accessibleRelease != null)
+            onClick {
+                if (!enabled || held) return@onClick false
+                val stop = accessibleRelease
+                if (stop != null) {
+                    accessibleRelease = null
+                    stop()
+                } else {
+                    presses++
+                    val release = press { 0L }
+                    if (toggleHold) accessibleRelease = release else release()
+                }
+                true
+            }
+        }.pointerInput(presetKey, enabled) {
+            if (enabled) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    accessibleRelease?.invoke()
+                    accessibleRelease = null
+                    presses++
+                    held = true
+                    val cancelPress = cancel
+                    var upTime: Long? = null
+                    val release = press { (upTime ?: SystemClock.uptimeMillis()) - down.uptimeMillis }
+                    try {
+                        val up = waitForUpOrCancellation()
+                        upTime = up?.uptimeMillis
+                        up?.consume()
+                    } finally {
+                        held = false
+                        if (upTime == null) cancelPress()
+                        release()
+                    }
+                }
+            }
+        },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            Modifier.weight(1f).fillMaxWidth().background(fill, livePadShape).padding(top = 6.dp),
+            contentAlignment = Alignment.TopCenter
+        ) { light() }
+        Text(
+            text = label,
+            modifier = Modifier.background(fill, RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            color = lerp(colors.onSurface, colors.onSecondary, flash),
+            fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+// Keep the target that received the first down until all contacts on this surface lift.
+@Composable
+private fun <T : Any> Modifier.holdLiveTarget(preset: PresetKey, target: T, onHold: (T?) -> Unit): Modifier {
+    val currentTarget by rememberUpdatedState(target)
+    val hold by rememberUpdatedState(onHold)
+    return pointerInput(preset) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            hold(currentTarget)
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                } while (event.changes.any { it.pressed })
+            } finally {
+                hold(null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveTouchStrip(
+    label: String,
+    value: Float,
+    centered: Boolean,
+    channel: Int,
+    onValue: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    onRelease: () -> Unit = {},
+    doubleTapToMaximum: Boolean = false
+) {
+    val update by rememberUpdatedState(onValue)
+    val release by rememberUpdatedState(onRelease)
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    Box(
+        modifier.fillMaxHeight().background(colors.surfaceContainerHigh, shape)
+            .border(1.dp, colors.outline, shape)
+            .semantics {
+                contentDescription = label
+                if (!centered) {
+                    progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
+                    setProgress { requested ->
+                        val next = requested.coerceIn(0f, 1f)
+                        if (!next.isFinite() || next == value) return@setProgress false
+                        update(next)
+                        true
+                    }
+                }
+            }
+            .pointerInput(channel, doubleTapToMaximum) {
+                var previousTapUp: Long? = null
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val secondTap = previousTapUp?.let { up ->
+                        down.uptimeMillis - up in
+                            viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis
+                    } == true
+                    previousTapUp = null
+                    var tap = doubleTapToMaximum
+                    down.consume()
+                    try {
+                        var lastValue = (1f - down.position.y / size.height).coerceIn(0f, 1f)
+                        update(lastValue)
+                        do {
+                            val event = awaitPointerEvent()
+                            val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (finger.isConsumed || !finger.position.y.isFinite()) break
+                            tap = tap &&
+                                event.changes.size == 1 &&
+                                (finger.position - down.position).getDistance() <= viewConfiguration.touchSlop &&
+                                finger.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis
+                            if (!finger.pressed && tap) {
+                                if (!secondTap) {
+                                    previousTapUp = finger.uptimeMillis
+                                } else if (lastValue != 1f) {
+                                    update(1f)
+                                }
+                            } else if ((finger.pressed || !centered) &&
+                                finger.position.y != finger.previousPosition.y
+                            ) {
+                                val next = (1f - finger.position.y / size.height).coerceIn(0f, 1f)
+                                if (centered || next != lastValue) {
+                                    lastValue = next
+                                    update(next)
+                                }
+                            }
+                            finger.consume()
+                        } while (finger.pressed)
+                    } finally {
+                        release()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize().clip(shape).padding(1.dp)) {
+            val y = size.height * (1f - value)
+            val fillOrigin = if (centered) center.y else size.height
+            val fillTop = minOf(y, fillOrigin)
+            val fillBottom = maxOf(y, fillOrigin)
+            drawRect(colors.primary, Offset(0f, fillTop), Size(size.width, fillBottom - fillTop))
+            if (centered) drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
+            val stripe = 1.dp.toPx().coerceAtMost(size.height / 3f)
+            val handleTop = (y - stripe * 1.5f).coerceIn(0f, (size.height - stripe * 3f).coerceAtLeast(0f))
+            drawRect(Color.White, Offset(0f, handleTop), Size(size.width, stripe * 3f))
+            drawRect(Color.Black, Offset(0f, handleTop + stripe), Size(size.width, stripe))
+        }
+        Text(
+            text = label,
+            modifier = if (centered) Modifier.align(Alignment.TopCenter).padding(top = 2.dp) else Modifier,
+            color = if (!centered && value >= .5f) colors.onPrimary else colors.onSurface,
+            fontSize = 9.sp,
+            lineHeight = 9.sp,
+            maxLines = 1
+        )
+    }
+}
+
+private class LiveChannelButton(
+    val select: () -> Unit,
+    val tap: () -> Unit
+) {
+    var layout: LayoutCoordinates? = null
+}
+
+private class LiveChannelPanel {
+    var layout: LayoutCoordinates? = null
+    val keys = mutableMapOf<Int, LiveChannelButton>()
+
+    fun bounds(key: LiveChannelButton): Rect? {
+        val parent = layout ?: return null
+        val child = key.layout ?: return null
+        return if (parent.isAttached && child.isAttached) parent.localBoundingBoxOf(child) else null
+    }
+
+    fun hit(position: Offset): LiveChannelButton? = keys.values.firstOrNull { bounds(it)?.contains(position) == true }
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+private fun Modifier.liveChannelSelectionInput(panel: LiveChannelPanel, preset: PresetKey, resumed: Boolean) =
+    pointerInput(panel, preset, resumed) {
+        if (!resumed) return@pointerInput
+        // A null owner keeps a rolling finger tracked in the gap between buttons.
+        val owners = mutableMapOf<PointerId, LiveChannelButton?>()
+        val tapOrigins = mutableMapOf<PointerId, Pair<Offset, Long>>()
+        val cuts = mutableListOf<Float>()
+        fun enter(id: PointerId, next: LiveChannelButton?) {
+            if (owners.put(id, next) !== next) {
+                tapOrigins.remove(id)
+                next?.select()
+            }
+        }
+
+        fun roll(id: PointerId, start: Offset, end: Offset) {
+            if (start == end) return
+            val current = owners[id]
+            if (current != null && panel.bounds(current)?.contains(end) == true) return
+            val delta = end - start
+            cuts.clear()
+            fun cut(t: Float) {
+                if (t > 0f && t < 1f) cuts.add(t)
+            }
+            // Sample each region crossed even when Android batches several rows into one move.
+            for (key in panel.keys.values) {
+                val rect = panel.bounds(key) ?: continue
+                if (delta.y != 0f) {
+                    cut((rect.top - start.y) / delta.y)
+                    cut((rect.bottom - start.y) / delta.y)
+                }
+                if (delta.x != 0f) {
+                    cut((rect.left - start.x) / delta.x)
+                    cut((rect.right - start.x) / delta.x)
+                }
+            }
+            cuts.sort()
+            cuts.add(1f)
+            var previous = 0f
+            for (next in cuts) {
+                if (next > previous) {
+                    val middle = start + delta * ((previous + next) / 2f)
+                    enter(id, panel.hit(middle))
+                }
+                previous = next
+            }
+            enter(id, panel.hit(end))
+        }
+
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                for (touch in event.changes) {
+                    if (!touch.previousPressed && touch.pressed && !touch.isConsumed) {
+                        val key = panel.hit(touch.position) ?: continue
+                        enter(touch.id, key)
+                        tapOrigins[touch.id] = touch.position to touch.uptimeMillis
+                    } else if (touch.id in owners) {
+                        if (!touch.isConsumed) {
+                            var point = touch.previousPosition
+                            for (sample in touch.historical) {
+                                roll(touch.id, point, sample.position)
+                                point = sample.position
+                            }
+                            roll(touch.id, point, touch.position)
+                            tapOrigins[touch.id]?.let { (origin, started) ->
+                                if ((touch.position - origin).getDistance() > viewConfiguration.touchSlop ||
+                                    touch.historical.any {
+                                        (it.position - origin).getDistance() > viewConfiguration.touchSlop
+                                    } ||
+                                    touch.uptimeMillis - started >= 500L
+                                ) {
+                                    tapOrigins.remove(touch.id)
+                                } else if (!touch.pressed) {
+                                    owners[touch.id]?.tap()
+                                }
+                            }
+                        }
+                        if (!touch.pressed || touch.isConsumed) {
+                            tapOrigins.remove(touch.id)
+                            owners.remove(touch.id)
+                        }
+                    } else {
+                        continue
+                    }
+                    touch.consume()
+                }
+            }
+        }
+    }
+
+@Composable
+private fun LiveVoicePlate(
+    panel: LiveChannelPanel,
+    voice: Int,
+    selected: Boolean,
+    pressed: Boolean,
+    pressCount: Int,
+    muted: Boolean,
+    onSelect: () -> Unit,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
+    velocityLabel: String? = null
+) {
+    val select by rememberUpdatedState(onSelect)
+    val tap by rememberUpdatedState(onTap)
+    val mutedDescription = stringResource(R.string.channel_muted)
+    val button = remember(voice) { LiveChannelButton({ select() }, { tap() }) }
+    DisposableEffect(panel, voice, button) {
+        panel.keys[voice] = button
+        onDispose { panel.keys.remove(voice) }
+    }
+    val colors = MaterialTheme.colorScheme
+    val releaseFlash = remember(voice) { Animatable(0f) }
+    LaunchedEffect(pressed, pressCount) {
+        if (!pressed && pressCount > 0) {
+            releaseFlash.snapTo(1f)
+            releaseFlash.animateTo(0f, tween(500, easing = LinearEasing))
+        }
+    }
+    val hintPulse = remember { Animatable(1f) }
+    LaunchedEffect(velocityLabel) {
+        hintPulse.snapTo(1f)
+        if (velocityLabel == LIVE_VELOCITY_HINT) {
+            while (true) {
+                hintPulse.animateTo(.55f, tween(350))
+                hintPulse.animateTo(1f, tween(350))
+            }
+        }
+    }
+    val flash = if (pressed) 1f else releaseFlash.value
+    val shape = MaterialTheme.shapes.small
+    VoicePlateLabel(
+        voice,
+        when {
+            velocityLabel != null -> colors.onSecondary
+            flash >= .5f -> colors.onPrimary
+            selected && flash == 0f -> colors.secondary
+            else -> colors.onSurface
+        },
+        modifier.background(
+            if (velocityLabel !=
+                null
+            ) {
+                lerp(
+                    colors.surfaceContainerHigh,
+                    colors.secondary,
+                    if (velocityLabel ==
+                        LIVE_VELOCITY_HINT
+                    ) {
+                        hintPulse.value
+                    } else {
+                        1f
+                    }
+                )
+            } else {
+                lerp(if (muted) MutedChannel else colors.surfaceContainerHigh, colors.primary, flash)
+            },
+            shape
+        )
+            .border(1.dp, if (selected) colors.secondary else colors.outline, shape)
+            .semantics {
+                role = Role.Button
+                this.selected = selected
+                if (muted) stateDescription = mutedDescription
+                onClick {
+                    tap()
+                    true
+                }
+            }
+            .onGloballyPositioned { button.layout = it },
+        fontSize = channelNameFontSize,
+        feedbackLabel = velocityLabel
+    )
+}
+
+@Composable
+internal fun VoicePlateLabel(
+    voice: Int,
+    ink: Color,
+    modifier: Modifier = Modifier,
+    selectionInk: Color = Color.Transparent,
+    fontSize: TextUnit = 10.sp,
+    feedbackLabel: String? = null
+) {
+    Row(
+        modifier.padding(horizontal = if (feedbackLabel != null) 1.dp else 3.dp),
+        horizontalArrangement = if (feedbackLabel != null) Arrangement.Center else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (feedbackLabel != null) {
+            androidx.compose.foundation.text.BasicText(
+                feedbackLabel,
+                style = LocalTextStyle.current.copy(color = ink),
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(5.sp, 16.sp, .25.sp),
+                softWrap = false,
+                maxLines = 1
+            )
+            return@Row
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Text(ChannelName.entries[voice].name, color = ink, fontSize = fontSize, maxLines = 1)
+        }
+        val rail = Modifier.fillMaxHeight(.7f)
+        val outline = MaterialTheme.colorScheme.outline
+        Spacer(rail.width(2.dp).background(outline))
+        Spacer(rail.width(1.dp).background(selectionInk))
+        Spacer(rail.width(2.dp).background(outline))
+        Spacer(Modifier.width(1.dp))
+    }
+}
+
+private val whiteNotes = intArrayOf(0, 2, 4, 5, 7, 9, 11)
+private val drumPadRows = listOf(-12..-5, -4..3)
+private val liveDrumPitchRange = -12..12
+private const val DRUM_PAD_COLUMNS = 8
+private const val DEFAULT_LIVE_WHITE_KEYS = 14
+private val liveWhiteKeyWidth = 42.dp
+private val drumPadShape = GenericShape { size, _ ->
+    addPath(stepSquircle(size), Offset(size.width / 2f, size.height / 2f))
+}
+private fun whiteNote(key: Int) = key / 7 * 12 + whiteNotes[key % 7]
+private fun hasBlackKey(boundary: Int, columns: Int) =
+    boundary > 0 && boundary < columns && boundary % 7 != 3 && boundary % 7 != 0
+
+private fun livePitchRange(channel: Int): IntRange = when (channel) {
+    6 -> BassPitch.LOWEST_MIDI_NOTE..(BassPitch.LOWEST_MIDI_NOTE + BassPitch.SEMITONES)
+    7 -> Synth.LOWEST_MIDI_NOTE..Synth.HIGHEST_MIDI_NOTE
+    else -> liveDrumPitchRange
+}
+
+private fun livePitchOffset(channel: Int, octave: Int): Int {
+    if (channel < 6) {
+        val lowestOffset = liveDrumPitchRange.first - drumPadRows.first().first
+        val highestOffset = liveDrumPitchRange.last - drumPadRows.last().last
+        return (12 * octave).coerceIn(lowestOffset, highestOffset)
+    }
+    val root = when (channel) {
+        6 -> 36 // C2
+        7 -> 60 // C4
+        else -> 0
+    }
+    return root + 12 * octave
+}
+
+private fun canShiftLiveOctave(channel: Int, octave: Int, shift: Int): Boolean {
+    val offset = livePitchOffset(channel, octave + shift)
+    if (channel < 6) return offset != livePitchOffset(channel, octave)
+    val range = livePitchRange(channel)
+    return offset in range && offset + 12 in range
+}
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun LiveInstrument(
+    channel: Int,
+    contacts: LiveNoteContacts?,
+    octave: Int,
+    resumed: Boolean,
+    recording: Boolean,
+    overdub: Boolean,
+    playing: Boolean,
+    presetKey: PresetKey,
+    onAction: (Action) -> Unit,
+    onAttack: () -> Unit,
+    instrumentWidth: Dp,
+    modifier: Modifier = Modifier
+) {
+    val drums = channel < 6
+    val pitchOffset = livePitchOffset(channel, octave)
+    val pitchRange = livePitchRange(channel)
+    val columns = if (drums) {
+        DRUM_PAD_COLUMNS
+    } else {
+        // The keyboard starts on C and both synth pitch ranges end on C.
+        val playableWhiteKeys = (pitchRange.last - pitchOffset) / 12 * whiteNotes.size + 1
+        (instrumentWidth / liveWhiteKeyWidth).toInt()
+            .coerceIn(DEFAULT_LIVE_WHITE_KEYS, maxOf(DEFAULT_LIVE_WHITE_KEYS, playableWhiteKeys))
+    }
+    val description = stringResource(if (drums) R.string.live_drum_pads else R.string.live_keyboard)
+    val dispatch by rememberUpdatedState(onAction)
+    val attack by rememberUpdatedState(onAttack)
+    val recordKeys by rememberUpdatedState(recording && playing)
+    val layerKeys by rememberUpdatedState(overdub)
+    val recordDrums = drums && recording && playing
+    var pressed by remember(channel) { mutableStateOf(emptyList<Int>()) }
+    val playingSurface = modifier.semantics { contentDescription = description }
+    val instrument = playingSurface.pointerInput(channel, resumed, octave, presetKey, recordDrums, columns) {
+        if (!resumed) return@pointerInput
+        val fingers = linkedMapOf<PointerId, Int>()
+        val rowSplit = if (drums) .5f else .62f
+        val xEdges = buildList {
+            for (i in 0..columns) {
+                add(i.toFloat())
+                if (!drums && hasBlackKey(i, columns)) {
+                    add(i - .3f)
+                    add(i + .3f)
+                }
+            }
+        }
+        val cuts = mutableListOf<Float>()
+        // Insertion order gives the most recently pressed or entered pad priority.
+        val fillReadyAt = linkedMapOf<PointerId, Long>()
+        var fillStarted = false
+        var fillDeadline = 0L
+        fun drumGesture(gesture: DrumHitGesture, pitch: Int) {
+            dispatch(DrumHitAction(channel, presetKey, gesture, pitch))
+        }
+        fun changePad(id: PointerId, note: Int?) {
+            val previous = fillReadyAt.keys.lastOrNull()
+            val oldPitch = fingers[previous]
+            fillReadyAt.remove(id)
+            if (note != null) fillReadyAt[id] = SystemClock.uptimeMillis() + 250L
+            val next = fillReadyAt.keys.lastOrNull()
+            if (previous != next || id == previous) {
+                if (oldPitch != null && (fillStarted || next == null)) {
+                    val stop = if (next == null) DrumHitGesture.RELEASE else DrumHitGesture.PAUSE_FILL
+                    drumGesture(stop, oldPitch + pitchOffset)
+                }
+                fillStarted = false
+                fillDeadline = fillReadyAt[next] ?: 0L
+            }
+            if (note != null) drumGesture(DrumHitGesture.PRESS, note + pitchOffset)
+        }
+        fun syncNotes() {
+            val notes = fingers.values.distinct()
+            if (pressed == notes) return
+            val newNote = contacts != null && notes.any { it !in pressed }
+            pressed = notes
+            if (contacts != null) {
+                val pitches = notes.map { it + pitchOffset }
+                val sounding = contacts.keysChanged(pitches)
+                dispatch(LiveNotesAction(channel, pitches, recordKeys, layerKeys, newNote, sounding))
+            }
+        }
+        fun visit(id: PointerId, point: Offset) {
+            val x = point.x * columns / size.width
+            val y = point.y / size.height
+            val note = when {
+                x < 0f || x >= columns || y < 0f || y >= 1f -> null
+                drums -> drumPadRows[if (y < rowSplit) 0 else 1].first + x.toInt()
+                else -> {
+                    val boundary = x.roundToInt()
+                    if (y < rowSplit && hasBlackKey(boundary, columns) && kotlin.math.abs(x - boundary) <= .3f) {
+                        whiteNote(boundary) - 1
+                    } else {
+                        whiteNote(x.toInt())
+                    }
+                }
+            }?.takeIf { it + pitchOffset in pitchRange }
+            if (fingers[id] == note) return
+            if (recordDrums) changePad(id, note)
+            if (note == null) {
+                fingers.remove(id)
+            } else {
+                fingers[id] = note
+                attack()
+                if (drums && !recordDrums) {
+                    dispatch(LiveDrumAction(channel, note + pitchOffset))
+                }
+            }
+            syncNotes()
+        }
+        fun roll(id: PointerId, start: Offset, end: Offset) {
+            if (start == end) return
+            val delta = end - start
+            cuts.clear()
+            fun cut(t: Float) {
+                if (t > 0f && t < 1f) cuts.add(t)
+            }
+            if (delta.x != 0f) {
+                for (edge in xEdges) cut((edge * size.width / columns - start.x) / delta.x)
+            }
+            if (delta.y != 0f) {
+                cut(-start.y / delta.y)
+                cut((size.height * rowSplit - start.y) / delta.y)
+                cut((size.height - start.y) / delta.y)
+            }
+            // Sample inside each crossed region, including keys between motion events.
+            cuts.sort()
+            cuts.add(1f)
+            var previous = 0f
+            for (next in cuts) {
+                if (next > previous) visit(id, start + delta * ((previous + next) / 2f))
+                previous = next
+            }
+            visit(id, end)
+        }
+        try {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = if (fillReadyAt.isEmpty()) {
+                        awaitPointerEvent()
+                    } else {
+                        val remaining = fillDeadline - SystemClock.uptimeMillis()
+                        if (remaining > 0) withTimeoutOrNull(remaining) { awaitPointerEvent() } else null
+                    }
+                    if (event == null) {
+                        val pitch = fingers.getValue(fillReadyAt.keys.last()) + pitchOffset
+                        drumGesture(if (fillStarted) DrumHitGesture.COLLECT else DrumHitGesture.HOLD, pitch)
+                        fillStarted = true
+                        fillDeadline = SystemClock.uptimeMillis() + 60L
+                        continue
+                    }
+                    for (touch in event.changes) {
+                        if (!touch.previousPressed && touch.pressed) {
+                            visit(touch.id, touch.position)
+                        } else if (touch.previousPressed) {
+                            var previous = touch.previousPosition
+                            for (sample in touch.historical) {
+                                roll(touch.id, previous, sample.position)
+                                previous = sample.position
+                            }
+                            roll(touch.id, previous, touch.position)
+                            if (!touch.pressed) {
+                                if (recordDrums && touch.id in fingers) changePad(touch.id, null)
+                                if (fingers.remove(touch.id) != null) syncNotes()
+                            }
+                        }
+                        touch.consume()
+                    }
+                }
+            }
+        } finally {
+            fillReadyAt.keys.lastOrNull()?.let {
+                drumGesture(DrumHitGesture.RELEASE, fingers.getValue(it) + pitchOffset)
+            }
+            if (contacts != null && pressed.isNotEmpty()) {
+                dispatch(LiveNotesAction(channel, emptyList(), soundingNotes = contacts.keysChanged(emptyList())))
+            }
+            pressed = emptyList()
+        }
+    }
+    val highlight = Color(0xFFE9950A)
+    if (drums) {
+        val onSurface = MaterialTheme.colorScheme.onSurface
+        Column(instrument) {
+            for (row in drumPadRows) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    for (note in row) {
+                        val semitone = note + pitchOffset
+                        val enabled = semitone in pitchRange
+                        val face = if (enabled) livePadBlueGray else onSurface.copy(alpha = .25f)
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight()
+                                .padding(1.dp)
+                                .shadow(1.dp, drumPadShape)
+                                .background(if (note in pressed) highlight else face, drumPadShape)
+                                .border(1.dp, Color.Black, drumPadShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val label = remember(semitone, enabled) {
+                                // The unshifted first pad is C1. Drum tuning is relative to the voice.
+                                if (enabled) {
+                                    val pitch = 24 + semitone
+                                    val name = noteNames[pitch % 12]
+                                    val sharp = if (name.endsWith('#')) "\u2009#" else ""
+                                    "${name.first()}${pitch / 12}$sharp"
+                                } else {
+                                    ""
+                                }
+                            }
+                            Text(
+                                label,
+                                color = Color.Black,
+                                fontSize = 14.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Canvas(instrument.background(Color.White)) {
+            val width = size.width / columns
+            for (key in 0 until columns) {
+                val x = width * key
+                val note = whiteNote(key)
+                val color = when {
+                    note + pitchOffset !in pitchRange -> Color.LightGray
+                    note in pressed -> highlight
+                    else -> Color.White
+                }
+                drawRect(color, Offset(x, 0f), Size(width, size.height))
+                drawLine(Color.DarkGray, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+            }
+            for (key in 1 until columns) {
+                if (hasBlackKey(key, columns)) {
+                    val note = whiteNote(key) - 1
+                    val color = when {
+                        note + pitchOffset !in pitchRange -> Color.DarkGray
+                        note in pressed -> highlight
+                        else -> Color.Black
+                    }
+                    drawRect(color, Offset((key - .3f) * width, 0f), Size(width * .6f, size.height * .62f))
+                }
+            }
+        }
+    }
+}

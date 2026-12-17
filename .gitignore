@@ -1,0 +1,15 @@
+*.iml
+.gradle
+.gradle-home/
+.gradle-local/
+.android-user-home/
+local.properties
+.idea/*
+!.idea/codeStyles/
+!.idea/icon.svg
+.DS_Store
+build
+captures
+.externalNativeBuild
+.cxx
+.kotlin

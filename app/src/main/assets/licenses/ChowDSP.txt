@@ -1,0 +1,13 @@
+ChowDSP Waveshapers (chowdsp_utils 2.4.0), Chowdhury DSP
+License: GNU General Public License version 3. The full license is included in
+the app assets as plateau-GPLv3.txt.
+
+Upstream: https://github.com/Chowdhury-DSP/chowdsp_utils
+Revision: e97b826ef3de0b0fd92b15cb2e286076f678d8b9
+Module: modules/dsp/chowdsp_waveshapers
+Sources: Waveshapers/chowdsp_ADAASoftClipper.h and
+         Waveshapers/chowdsp_ADAAWaveshaper.h
+
+DMach adaptation, 2 December 2026: cubic specialization using closed-form
+primitives, fixed stereo history, capped input, smoothed controls and an
+undelayed master bypass.

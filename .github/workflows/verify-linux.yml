@@ -1,0 +1,54 @@
+name: Verify Linux build
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed commit SHA
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DO_NOT_TRACK: '1'
+      ANDROID_SDK_MANAGER_OPT_OUT: '1'
+    steps:
+      - name: Require the reviewed private default branch revision
+        env:
+          REVISION: ${{ inputs.revision }}
+          PRIVATE: ${{ github.event.repository.private }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          test "$PRIVATE" = true
+          test "$GITHUB_REF" = "refs/heads/$BRANCH"
+          test "$GITHUB_SHA" = "$REVISION"
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+
+      - name: Prepare documented tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          grep -q 'IMPLEMENTOR="Eclipse Adoptium"' "$JAVA_HOME/release"
+          java -version
+          python --version
+          test -x ./gradlew
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;28.1.13356709' 'cmake;3.22.1'
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Build and verify both variants
+        run: |
+          ./gradlew --no-daemon --no-build-cache --no-scan --console=plain \
+            ktlintCheck :app:assembleDebug :app:assembleRelease \
+            :app:testDebugUnitTest :app:testReleaseUnitTest

@@ -1,0 +1,13 @@
+Plateau shared reverb DSP
+Copyright Valley Audio Soft / Dale Johnson and the upstream contributors.
+Source: https://github.com/ValleyAudio/ValleyRackFree
+Revision: 86f02e431136a7f5c96a872b99b7115b7e133e05 (main)
+
+Adapted from Plateau's Dattorro DSP, delay, one-pole filter and LFO helpers.
+Distributed under GPL-3.0-or-later; preserve the accompanying upstream notices.
+License copies: plateau-LICENSE.md, plateau-LICENSE-dist.md and plateau-GPLv3.txt.
+
+DMACH adaptations: shared wet-only processing, sample-rate propagation and filter
+coefficient fixes, bounded sample-rate-sized buffers, control-rate coefficient
+caching/smoothing, nominal decay target mapping and a filtered tank without Freeze.
+No Rack UI, VST host or SIMD dependency is included.

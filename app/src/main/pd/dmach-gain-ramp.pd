@@ -1,0 +1,14 @@
+#N canvas 0 0 520 230 10;
+#X obj 20 20 inlet;
+#X obj 20 55 t f f;
+#X obj 20 100 pack f 5;
+#X obj 20 150 outlet;
+#X obj 190 20 r dmach-export-settle;
+#X obj 190 100 f \$1;
+#X text 20 185 Live edits ramp. At export start jump line~ to the last target.;
+#X connect 0 0 1 0;
+#X connect 1 0 2 0;
+#X connect 1 1 5 1;
+#X connect 2 0 3 0;
+#X connect 4 0 5 0;
+#X connect 5 0 3 0;
