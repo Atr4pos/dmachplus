@@ -25,9 +25,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.GenericShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,13 +48,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -83,7 +85,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
@@ -102,6 +103,8 @@ import atrapos.dmach.machine.state.ChangeEffectsAction
 import atrapos.dmach.machine.state.ChannelTapAction
 import atrapos.dmach.machine.state.DrumHitAction
 import atrapos.dmach.machine.state.DrumHitGesture
+import atrapos.dmach.machine.state.LiveArm
+import atrapos.dmach.machine.state.LiveArmAction
 import atrapos.dmach.machine.state.LiveDrumAction
 import atrapos.dmach.machine.state.LiveNotesAction
 import atrapos.dmach.machine.state.SelectChannelAction
@@ -110,13 +113,10 @@ import atrapos.dmach.machine.state.ViewState
 import atrapos.dmach.machine.state.VoiceSends
 import atrapos.dmach.playback.NativeSequencer
 import atrapos.dmach.playback.RatchetCommand
-import atrapos.dmach.theme.MutedChannel
 import kotlin.math.roundToInt
 
 private const val PITCH_BEND_RANGE_CENTS = 200f
 private val channelNameFontSize = 11.5.sp
-private val livePadBlueGray = Color(0xFF849197)
-private val livePadShape = RoundedCornerShape(4.dp)
 
 private val livePadNames = listOf("BD", "SD", "CLP", "TOM", "COW", "HH", "BASS", "POLY")
 
@@ -168,16 +168,15 @@ internal fun LiveSurface(
     val triggerPulses = remember { Array(sequencerChannelOrder.size) { mutableIntStateOf(0) } }
     val voicePadPresses = remember { Array(sequencerChannelOrder.size) { mutableStateOf(false) } }
     val noteContacts = remember(state.presetKey, state.lfoSource) { Array(2) { LiveNoteContacts() } }
-    val ratchetArms = remember { Array(8) { mutableStateOf(false) } }
-    val ratchetLatches = remember { Array(8) { mutableStateOf(false) } }
-    val randomArms = remember { Array(8) { mutableStateOf(false) } }
+    // Only the red latch belongs to this LIVE session. The row switches belong to the preset.
+    val ratchetLatches = remember(state.lfoSource) { Array(Patch.CHANNELS) { mutableStateOf(false) } }
 
     var rollTarget by remember(state.presetKey) { mutableStateOf<Int?>(null) }
     var randomTarget by remember(state.presetKey) { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     val currentState by rememberUpdatedState(state)
     val dispatchRatchet by rememberUpdatedState(onRatchetCommand)
-    val gestures = remember(state.presetKey) {
+    val gestures = remember(state.presetKey, state.lfoSource) {
         Array(sequencerChannelOrder.size) { voice ->
             LivePerformanceGesture(scope) { command ->
                 dispatchRatchet(voice, command, currentState.performance.tracks[voice].ratchetRate)
@@ -198,11 +197,12 @@ internal fun LiveSurface(
         val instrumentHeight = minOf(80.dp, maxHeight * .28f)
         val gap = 2.dp
         val stepEdgeGap = 4.dp
-        val tabWidth = minOf(44.dp, maxWidth * .12f)
+        val tabWidth = minOf(44.dp, maxWidth * .085f)
+        val buttonGap = 4.dp
+        val railWidth = if (retracted) tabWidth else tabWidth * 2 + buttonGap
         val tabEndPadding = 6.dp - endInset
         val stripWidth = minOf(78.dp, maxWidth * .1f)
-        val instrumentWidth = (maxWidth - stripWidth - gap - tabWidth - tabEndPadding).coerceAtLeast(0.dp)
-        val tabHeight = minOf(26.dp, maxHeight * .09f) * .67f
+        val instrumentWidth = (maxWidth - stripWidth - gap - railWidth - tabEndPadding).coerceAtLeast(0.dp)
         val centeredWidth = maxWidth - (toolbarWidth + gap) * 2
         val besideToolbar = centeredWidth >= 364.dp
         val switchGroupBudget = if (besideToolbar) minOf(toolbarWidth, 100.dp) else minOf(maxWidth * .2f, 100.dp)
@@ -224,7 +224,7 @@ internal fun LiveSurface(
                 textMeasurer.measure(channel.name, style = nameStyle, maxLines = 1).size.width
             }
         }
-        // VoicePlateLabel adds two 3 dp insets, a 5 dp double line and 1 dp clearance.
+        // Keep the Live label aligned with its original 3 dp start and 9 dp end insets.
         val channelSelectionWidth = with(LocalDensity.current) { widestNamePx.toDp() } + 12.dp
         val preferredStepStripWidth = 14.dp * Patch.PAGE_STEPS + liveStepGap * (Patch.PAGE_STEPS - 1)
         val rowEndGap = 16.dp
@@ -258,10 +258,10 @@ internal fun LiveSurface(
             for (voice in sequencerChannelOrder) {
                 var feedbackStep by remember(state.presetKey) { mutableIntStateOf(-1) }
                 var velocityLabel by remember(state.presetKey) { mutableStateOf<String?>(null) }
-                val rate = state.performance.tracks[voice].ratchetRate
-                var ratchetArmed by ratchetArms[voice]
+                val track = state.performance.tracks[voice]
+                val rate = track.ratchetRate
+                val ratchetArmed = track.ratchetArmed
                 var ratchetLatched by ratchetLatches[voice]
-                var randomArmed by randomArms[voice]
                 var ratchetHolds by remember { mutableIntStateOf(0) }
                 val available = resumed && voice !in state.mutedChannels
                 val performing = available && state.isPlaying
@@ -278,11 +278,9 @@ internal fun LiveSurface(
                         }
                     }
                 }
-                // Arm before Play can start the metro, even when focus is still pending.
-                DisposableEffect(gesture, available) {
-                    if (available && randomArmed) dispatchRatchet(voice, RatchetCommand.RANDOM_START, rate)
-                    onDispose {
-                        if (available && randomArmed) dispatchRatchet(voice, RatchetCommand.RANDOM_END, rate)
+                if (ratchetArmed) {
+                    DisposableEffect(gesture) {
+                        onDispose { ratchetLatched = false }
                     }
                 }
                 val holdRatchet: (Boolean) -> Unit = { held ->
@@ -384,23 +382,19 @@ internal fun LiveSurface(
                     LiveRatchetControls(
                         voice = voice,
                         armed = ratchetArmed,
-                        latched = ratchetLatched,
+                        latched = ratchetArmed && ratchetLatched,
                         onLatch = {
-                            ratchetArmed = true
+                            if (!ratchetArmed) onAction(LiveArmAction(state.presetKey, voice, LiveArm.RATCHET, true))
                             ratchetLatched = true
                         },
-                        randomArmed = randomArmed,
+                        randomArmed = track.randomArmed,
                         onRandomChange = { armed ->
-                            randomArmed = armed
-                            if (available) {
-                                val command = if (armed) RatchetCommand.RANDOM_START else RatchetCommand.RANDOM_END
-                                dispatchRatchet(voice, command, rate)
-                            }
+                            onAction(LiveArmAction(state.presetKey, voice, LiveArm.RANDOM, armed))
                         },
                         randomHeld = randomTarget == voice,
                         playhead = playhead,
                         onArmedChange = {
-                            ratchetArmed = it
+                            onAction(LiveArmAction(state.presetKey, voice, LiveArm.RATCHET, it))
                             ratchetLatched = false
                         },
                         modifier = Modifier.width(controlsWidth).fillMaxHeight().padding(vertical = 1.dp)
@@ -426,19 +420,19 @@ internal fun LiveSurface(
             val gesture = gestures[voice]
             LivePerformancePad(
                 livePadNames[voice],
-                if (voice == 7 || voice == 5) colors.surface else colors.surfaceContainerHigh,
+                if (voice == 7 || voice == 5) colors.surfaceContainerHigh else colors.surfaceVariant,
                 state.presetKey,
                 resumed,
                 onDown = { elapsed ->
                     voicePadPresses[voice].value = true
                     triggerPulses[voice].intValue++
                     val performing = state.isPlaying && voice !in state.mutedChannels
-                    val ratchet = ratchetArms[voice].value
+                    val track = currentState.performance.tracks[voice]
                     val effectRelease = if (performing) {
                         gesture.press(
-                            ratchet = ratchet,
-                            latched = ratchet && ratchetLatches[voice].value,
-                            random = randomArms[voice].value,
+                            ratchet = track.ratchetArmed,
+                            latched = track.ratchetArmed && ratchetLatches[voice].value,
+                            random = track.randomArmed,
                             elapsedMillis = elapsed
                         )
                     } else {
@@ -487,7 +481,7 @@ internal fun LiveSurface(
                     auditions[voice].intValue,
                     triggerPulses[voice].intValue,
                     voice == channel,
-                    Modifier.padding(top = 2.dp).size(15.dp)
+                    Modifier.size(15.dp)
                 )
             }
         }
@@ -495,67 +489,61 @@ internal fun LiveSurface(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(instrumentHeight)
                 .then(
                     if (retracted) {
-                        Modifier.background(
-                            livePadBlueGray,
-                            livePadShape
-                        ).padding(start = padInset, top = 4.dp, end = 4.dp, bottom = 2.dp)
+                        Modifier.background(colors.surfaceContainer, MaterialTheme.shapes.small)
+                            .padding(start = padInset, top = 4.dp, end = 4.dp, bottom = 2.dp)
                     } else {
                         Modifier
                     }
                 )
                 .holdLiveTarget(state.presetKey, target) { heldInstrument = it }
         ) {
-            Column(
+            Row(
                 Modifier.align(Alignment.CenterEnd).padding(end = if (retracted) 0.dp else tabEndPadding)
-                    .size(tabWidth, instrumentHeight)
+                    .width(railWidth).fillMaxHeight(),
+                horizontalArrangement = Arrangement.spacedBy(buttonGap)
             ) {
-                if (retracted) {
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        val side = minOf(tabWidth, (instrumentHeight - tabHeight - 10.dp).coerceAtLeast(0.dp))
-                        LiveRecordingButton(recorder, Modifier.offset(y = (-2).dp).size(side))
-                    }
-                } else {
+                if (!retracted) {
                     var octave by octaves[instrumentVoice]
-                    voicePerformanceButton(instrumentVoice, Modifier.fillMaxWidth().weight(2f))
-                    for (shift in listOf(1, -1)) {
-                        val enabled = canShiftLiveOctave(instrumentVoice, octave, shift)
-                        val description = stringResource(
-                            if (shift > 0) R.string.live_octave_up else R.string.live_octave_down
-                        )
-                        Box(
-                            Modifier.weight(1f).fillMaxWidth().padding(vertical = 1.dp)
-                                .background(colors.surfaceContainerHigh, MaterialTheme.shapes.small)
-                                .clickable(enabled = enabled, role = Role.Button) { octave += shift }
-                                .semantics { contentDescription = description },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                if (shift > 0) "Oct +" else "Oct −",
-                                color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f),
-                                fontSize = 12.sp
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(buttonGap)
+                    ) {
+                        for (shift in listOf(1, -1)) {
+                            val enabled = canShiftLiveOctave(instrumentVoice, octave, shift)
+                            val description = stringResource(
+                                if (shift > 0) R.string.live_octave_up else R.string.live_octave_down
                             )
+                            Box(
+                                Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.small)
+                                    .background(colors.surfaceContainerHigh)
+                                    .clickable(enabled = enabled, role = Role.Button) { octave += shift }
+                                    .semantics { contentDescription = description },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    if (shift > 0) "Oct +" else "Oct −",
+                                    style = LocalTextStyle.current.copy(
+                                        color = colors.onSurface.copy(alpha = if (enabled) 1f else .38f)
+                                    ),
+                                    autoSize = TextAutoSize.StepBased(7.sp, 12.sp, .5.sp),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
-                if (!retracted) {
-                    LiveRecordingButton(
-                        recorder,
-                        Modifier.size(tabHeight).align(Alignment.CenterHorizontally),
-                        compact = true
+                Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(buttonGap)) {
+                    LiveRecordingButton(recorder, Modifier.weight(1f).fillMaxWidth())
+                    IconButton(
+                        icon = AppIcons.keyboard,
+                        description = if (retracted) R.string.live_restore else R.string.live_retract,
+                        selected = !retracted,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        iconPadding = 4.dp,
+                        onClick = onToggle
                     )
                 }
-                IconButton(
-                    icon = AppIcons.keyboard,
-                    description = if (retracted) R.string.live_restore else R.string.live_retract,
-                    selected = !retracted,
-                    unselectedBackground = if (retracted) colors.surfaceContainerHigh else Color.Transparent,
-                    modifier = Modifier.fillMaxWidth().height(tabHeight)
-                        .then(
-                            if (retracted) Modifier.background(colors.surfaceContainerHigh, livePadShape) else Modifier
-                        ),
-                    iconPadding = 0.dp,
-                    onClick = onToggle
-                )
             }
             if (retracted) {
                 val switches = remember(state.presetKey) { LiveSwitchPair() }
@@ -604,7 +592,7 @@ internal fun LiveSurface(
                             Text(
                                 if (random) "RND" else "ROLL",
                                 fontSize = 10.sp,
-                                color = if (heldTarget == null) colors.onSurface else colors.onSecondary
+                                color = if (heldTarget == null) colors.onSurface else colors.secondary
                             )
                         }
                     }
@@ -678,14 +666,15 @@ internal fun LiveSurface(
                 Column(
                     Modifier.width(minOf(640.dp, maxWidth * .8f))
                         .height((maxHeight - 32.dp).coerceAtLeast(0.dp))
-                        .background(colors.surfaceContainer, MaterialTheme.shapes.small)
+                        .menuFrame(LocalSequencerPalette.current)
                         .padding(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    MenuHeading("${ChannelName.entries[voice]} · ${effect.panel}") { editingSend = null }
                     androidx.compose.runtime.key(state.lfoSource) {
                         EffectsPanel(effect, voice, state, onAction, Modifier.weight(1f))
                     }
-                    TextButton("Done", true, { editingSend = null }, Modifier.fillMaxWidth().height(32.dp))
+                    MenuAction("Done", { editingSend = null }, Modifier.fillMaxWidth())
                 }
             }
         }
@@ -695,6 +684,32 @@ internal fun LiveSurface(
 private fun Modifier.liveBackground(shape: Shape, color: () -> Color) = drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
     onDrawBehind { drawOutline(outline, color()) }
+}
+
+private fun Modifier.livePadFace(
+    palette: SequencerPalette,
+    face: Color,
+    pressed: Boolean,
+    illumination: () -> Float
+) = drawWithCache {
+    val depth = minOf(2.dp.toPx(), size.height * .08f)
+    val radius = CornerRadius(minOf(5.dp.toPx(), size.minDimension * .14f))
+    val outline = Stroke(1.dp.toPx())
+    val origin = Offset(depth * .5f, if (pressed) depth else 0f)
+    val bounds = Size((size.width - depth).coerceAtLeast(0f), size.height - depth)
+    val bevel = Brush.linearGradient(
+        listOf(lerp(face, palette.voiceLabel, .16f), face, lerp(face, palette.body, .28f)),
+        start = Offset(size.width, 0f),
+        end = Offset(0f, size.height)
+    )
+    onDrawWithContent {
+        val light = illumination()
+        drawRoundRect(palette.unlit, cornerRadius = radius)
+        drawRoundRect(bevel, origin, bounds, radius)
+        if (light > 0f) drawRoundRect(palette.selection, origin, bounds, radius, alpha = light * .18f)
+        drawRoundRect(lerp(palette.edge, palette.selection, light), origin, bounds, radius, style = outline)
+        translate(top = origin.y - depth / 2f) { this@onDrawWithContent.drawContent() }
+    }
 }
 
 // Expand only the input layer into the start margin. The row still measures its original weights.
@@ -770,8 +785,7 @@ private fun LivePerformancePad(
         !toggleHold -> fade.value
         else -> 0f
     }
-    val colors = MaterialTheme.colorScheme
-    val fill = { lerp(face, colors.secondary, flash()) }
+    val palette = LocalSequencerPalette.current
     val input = if (switch != null) {
         DisposableEffect(switch, enabled) {
             if (enabled) {
@@ -835,19 +849,18 @@ private fun LivePerformancePad(
                 }
                 true
             }
-        }.then(input),
-        horizontalAlignment = Alignment.CenterHorizontally
+        }.then(input).livePadFace(palette, face, held || accessibleRelease != null, ::flash),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
-        Box(
-            Modifier.weight(1f).fillMaxWidth().liveBackground(livePadShape, fill).padding(top = 6.dp),
-            contentAlignment = Alignment.TopCenter
-        ) { light() }
+        light()
         BasicText(
             text = label,
-            modifier = Modifier.liveBackground(RoundedCornerShape(bottomStart = 3.dp, bottomEnd = 3.dp), fill)
-                .padding(horizontal = 4.dp, vertical = 1.dp),
-            color = { lerp(colors.onSurface, colors.onSecondary, flash()) },
-            style = LocalTextStyle.current.copy(fontWeight = FontWeight.Normal, fontSize = 10.sp),
+            modifier = Modifier.padding(horizontal = 2.dp),
+            color = { lerp(palette.label, palette.selection, flash()) },
+            style = LocalTextStyle.current.copy(fontWeight = FontWeight.SemiBold),
+            autoSize = TextAutoSize.StepBased(7.sp, 11.sp, .5.sp),
+            softWrap = false,
             maxLines = 1
         )
     }
@@ -958,8 +971,8 @@ private fun LiveTouchStrip(
             if (centered) drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), 1.dp.toPx())
             val stripe = 1.dp.toPx().coerceAtMost(size.height / 3f)
             val handleTop = (y - stripe * 1.5f).coerceIn(0f, (size.height - stripe * 3f).coerceAtLeast(0f))
-            drawRect(Color.White, Offset(0f, handleTop), Size(size.width, stripe * 3f))
-            drawRect(Color.Black, Offset(0f, handleTop + stripe), Size(size.width, stripe))
+            drawRect(colors.secondary, Offset(0f, handleTop), Size(size.width, stripe * 3f))
+            drawRect(colors.onSecondary, Offset(0f, handleTop + stripe), Size(size.width, stripe))
         }
         Text(
             text = label,
@@ -1104,7 +1117,7 @@ private fun LiveVoicePlate(
         panel.keys[voice] = button
         onDispose { panel.keys.remove(voice) }
     }
-    val colors = MaterialTheme.colorScheme
+    val palette = LocalSequencerPalette.current
     val releaseFlash = remember(voice) { Animatable(0f) }
     LaunchedEffect(pressed, pressCount) {
         if (!pressed && pressCount > 0) {
@@ -1122,33 +1135,26 @@ private fun LiveVoicePlate(
             }
         }
     }
-    val releaseInk by remember(releaseFlash, selected, colors) {
+    val releaseInk by remember(releaseFlash, selected, palette) {
         derivedStateOf(structuralEqualityPolicy()) {
             when {
-                releaseFlash.value >= .5f -> colors.onPrimary
-                selected && releaseFlash.value == 0f -> colors.secondary
-                else -> colors.onSurface
+                releaseFlash.value >= .5f -> palette.body
+                selected -> palette.selection
+                else -> palette.voiceLabel
             }
         }
     }
-    val shape = MaterialTheme.shapes.small
-    VoicePlateLabel(
-        voice,
-        when {
-            velocityLabel != null -> colors.onSecondary
-            pressed -> colors.onPrimary
-            else -> releaseInk
-        },
-        modifier.liveBackground(shape) {
-            if (velocityLabel != null) {
-                val pulse = if (velocityLabel == LIVE_VELOCITY_HINT) hintPulse.value else 1f
-                lerp(colors.surfaceContainerHigh, colors.secondary, pulse)
-            } else {
-                val flash = if (pressed) 1f else releaseFlash.value
-                lerp(if (muted) MutedChannel else colors.surfaceContainerHigh, colors.primary, flash)
+    val face = palette.voiceButtonFill(selected, muted)
+    Box(
+        modifier.voiceButtonFrame(palette)
+            .liveBackground(voiceButtonShape) {
+                if (velocityLabel != null) {
+                    val pulse = if (velocityLabel == LIVE_VELOCITY_HINT) hintPulse.value else 1f
+                    lerp(palette.voice, palette.selection, pulse)
+                } else {
+                    lerp(face, palette.accent, if (pressed) 1f else releaseFlash.value)
+                }
             }
-        }
-            .border(1.dp, if (selected) colors.secondary else colors.outline, shape)
             .semantics {
                 role = Role.Button
                 this.selected = selected
@@ -1159,44 +1165,30 @@ private fun LiveVoicePlate(
                 }
             }
             .onGloballyPositioned { button.layout = it },
-        fontSize = channelNameFontSize,
-        feedbackLabel = velocityLabel
-    )
-}
-
-@Composable
-internal fun VoicePlateLabel(
-    voice: Int,
-    ink: Color,
-    modifier: Modifier = Modifier,
-    selectionInk: Color = Color.Transparent,
-    fontSize: TextUnit = 10.sp,
-    feedbackLabel: String? = null
-) {
-    Row(
-        modifier.padding(horizontal = if (feedbackLabel != null) 1.dp else 3.dp),
-        horizontalArrangement = if (feedbackLabel != null) Arrangement.Center else Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically
+        contentAlignment = Alignment.Center
     ) {
-        if (feedbackLabel != null) {
+        if (velocityLabel != null) {
             BasicText(
-                feedbackLabel,
-                style = LocalTextStyle.current.copy(color = ink),
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(5.sp, 16.sp, .25.sp),
+                velocityLabel,
+                modifier = Modifier.padding(horizontal = 1.dp),
+                style = LocalTextStyle.current.copy(color = palette.body),
+                autoSize = TextAutoSize.StepBased(5.sp, 16.sp, .25.sp),
                 softWrap = false,
                 maxLines = 1
             )
-            return@Row
+            return@Box
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Text(ChannelName.entries[voice].name, color = ink, fontSize = fontSize, maxLines = 1)
+        if (selected) {
+            Spacer(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(3.dp).background(palette.selection))
         }
-        val rail = Modifier.fillMaxHeight(.7f)
-        val outline = MaterialTheme.colorScheme.outline
-        Spacer(rail.width(2.dp).background(outline))
-        Spacer(rail.width(1.dp).background(selectionInk))
-        Spacer(rail.width(2.dp).background(outline))
-        Spacer(Modifier.width(1.dp))
+        Text(
+            ChannelName.entries[voice].name,
+            modifier = Modifier.padding(start = 3.dp, end = 9.dp),
+            color = if (pressed) palette.body else releaseInk,
+            fontFamily = sequencerFont,
+            fontSize = channelNameFontSize,
+            maxLines = 1
+        )
     }
 }
 
@@ -1206,11 +1198,8 @@ private val liveDrumPitchRange = -12..12
 private const val DRUM_PAD_COLUMNS = 8
 private const val DEFAULT_LIVE_WHITE_KEYS = 14
 private val liveWhiteKeyWidth = 42.dp
-private val drumPadShape = GenericShape { size, _ ->
-    addPath(stepSquircle(size), Offset(size.width / 2f, size.height / 2f))
-}
-private fun whiteNote(key: Int) = key / 7 * 12 + whiteNotes[key % 7]
-private fun hasBlackKey(boundary: Int, columns: Int) =
+internal fun whiteNote(key: Int) = key / 7 * 12 + whiteNotes[key % 7]
+internal fun hasBlackKey(boundary: Int, columns: Int) =
     boundary > 0 && boundary < columns && boundary % 7 != 3 && boundary % 7 != 0
 
 private fun livePitchRange(channel: Int): IntRange = when (channel) {
@@ -1421,22 +1410,20 @@ private fun LiveInstrument(
             pressed = emptyList()
         }
     }
-    val highlight = Color(0xFFE9950A)
+    val palette = LocalSequencerPalette.current
     if (drums) {
-        val onSurface = MaterialTheme.colorScheme.onSurface
         Column(instrument) {
             for (row in drumPadRows) {
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     for (note in row) {
                         val semitone = note + pitchOffset
                         val enabled = semitone in pitchRange
-                        val face = if (enabled) livePadBlueGray else onSurface.copy(alpha = .25f)
+                        val active = enabled && note in pressed
+                        val face = if (enabled) palette.face else palette.panel
                         Box(
                             Modifier.weight(1f).fillMaxHeight()
                                 .padding(1.dp)
-                                .shadow(1.dp, drumPadShape)
-                                .background(if (note in pressed) highlight else face, drumPadShape)
-                                .border(1.dp, Color.Black, drumPadShape),
+                                .livePadFace(palette, face, active) { if (active) 1f else 0f },
                             contentAlignment = Alignment.Center
                         ) {
                             val label = remember(semitone, enabled) {
@@ -1452,7 +1439,8 @@ private fun LiveInstrument(
                             }
                             Text(
                                 label,
-                                color = Color.Black,
+                                color = if (active) palette.selection else palette.label,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                                 maxLines = 1
                             )
@@ -1462,26 +1450,26 @@ private fun LiveInstrument(
             }
         }
     } else {
-        Canvas(instrument.background(Color.White)) {
+        Canvas(instrument.background(palette.body)) {
             val width = size.width / columns
             for (key in 0 until columns) {
                 val x = width * key
                 val note = whiteNote(key)
                 val color = when {
-                    note + pitchOffset !in pitchRange -> Color.LightGray
-                    note in pressed -> highlight
-                    else -> Color.White
+                    note + pitchOffset !in pitchRange -> palette.edge
+                    note in pressed -> palette.selection
+                    else -> palette.pianoKey
                 }
                 drawRect(color, Offset(x, 0f), Size(width, size.height))
-                drawLine(Color.DarkGray, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                drawLine(palette.body, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
             }
             for (key in 1 until columns) {
                 if (hasBlackKey(key, columns)) {
                     val note = whiteNote(key) - 1
                     val color = when {
-                        note + pitchOffset !in pitchRange -> Color.DarkGray
-                        note in pressed -> highlight
-                        else -> Color.Black
+                        note + pitchOffset !in pitchRange -> palette.voice
+                        note in pressed -> palette.selection
+                        else -> palette.blackKey
                     }
                     drawRect(color, Offset((key - .3f) * width, 0f), Size(width * .6f, size.height * .62f))
                 }

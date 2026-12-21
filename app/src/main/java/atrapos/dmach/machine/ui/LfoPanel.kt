@@ -50,7 +50,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -79,7 +78,6 @@ import atrapos.dmach.data.LfoDestinations
 import atrapos.dmach.data.ModulationRoute
 import atrapos.dmach.data.Performance
 import atrapos.dmach.data.SharedLfo
-import atrapos.dmach.theme.AppTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -118,7 +116,7 @@ fun LfoPanel(
     }
     fun destinationLabel(route: ModulationRoute) =
         labels[route.parameter] ?: "${ChannelName.entries[channel]} Parameter ${route.parameter}"
-    val spacing = AppTheme.dimens.paddingSmall
+    val spacing = 2.dp
     val switchColumnWidth = 52.dp
     val switchLabelWidth = 28.dp
     Column(
@@ -309,35 +307,21 @@ fun LfoPanel(
         return "${destinationLabel(route)} · $status · ${depthLabel(route.depth)}"
     }
     if (showRoutes && layout.extra.isNotEmpty()) {
-        Dialog(onDismissRequest = { showRoutes = false }) {
-            Column(
-                Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.small)
-                    .padding(spacing),
-                verticalArrangement = Arrangement.spacedBy(spacing)
-            ) {
-                Text(
-                    "LFO ${index + 1} · ${ChannelName.entries[channel]} destinations",
-                    color = MaterialTheme.colorScheme.onSurface
+        MenuDialog("LFO ${index + 1} · ${ChannelName.entries[channel]} destinations", { showRoutes = false }) {
+            val count = layout.slots.size
+            repeat(count + layout.extra.size) { slot ->
+                val id = if (slot < count) layout.slots[slot] else layout.extra[slot - count]
+                val label = if (slot < count) "Slot ${slot + 1}" else "Extra ${slot - count + 1}"
+                TextButton(
+                    "$label · ${routeSummary(routes[id])}",
+                    routes[id].enabled,
+                    {
+                        showRoutes = false
+                        editingDestination = slot
+                    },
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                    maxLines = 3
                 )
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    val count = layout.slots.size
-                    repeat(count + layout.extra.size) { slot ->
-                        val id = if (slot < count) layout.slots[slot] else layout.extra[slot - count]
-                        val label = if (slot < count) "Slot ${slot + 1}" else "Extra ${slot - count + 1}"
-                        TextButton(
-                            "$label · ${routeSummary(routes[id])}",
-                            routes[id].enabled,
-                            {
-                                showRoutes = false
-                                editingDestination = slot
-                            },
-                            Modifier.fillMaxWidth().heightIn(min = 40.dp),
-                            maxLines = 3
-                        )
-                    }
-                }
-                TextButton("Done", true, { showRoutes = false }, Modifier.fillMaxWidth().height(36.dp))
             }
         }
     }
@@ -417,13 +401,18 @@ fun LfoPanel(
                     pageCount = { pages.size }
                 )
             }
+            // Leave room for the destination grid even with extra routes on short displays.
+            val minimumHeight = if (layout.extra.isEmpty()) 240.dp else 336.dp
             Column(
                 Modifier.width(dialogWidth)
                     .height(dialogMaxHeight)
-                    .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.small)
+                    .menuFrame(LocalSequencerPalette.current)
+                    .verticalScroll(rememberScrollState())
+                    .height(maxOf(dialogMaxHeight, minimumHeight))
                     .padding(spacing),
                 verticalArrangement = Arrangement.spacedBy(spacing)
             ) {
+                MenuHeading("LFO ${index + 1} · ${ChannelName.entries[channel]} destinations", ::closeDestination)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
                     listOf("Voice", "Delay", "Rev", "Sat", "Modal").forEachIndexed { i, label ->
                         TextButton(label, selectedCategory == i, { category = i }, Modifier.weight(1f).height(32.dp))
@@ -550,7 +539,10 @@ fun LfoPanel(
                     }
                 }
                 if (layout.extra.isNotEmpty()) {
-                    Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                    Column(
+                        Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(spacing)
+                    ) {
                         layout.extra.forEachIndexed { extra, routeIndex ->
                             TextButton(
                                 "Edit ${routeSummary(routes[routeIndex])}",
@@ -593,7 +585,7 @@ private fun LfoSyncButton(sync: Boolean, enabled: Boolean, tempo: Int, diameter:
             .clip(CircleShape)
             .drawBehind {
                 val face = if (running) {
-                    lerp(colors.secondary, Color(0xffffbf54), pulse.value)
+                    lerp(colors.secondary, colors.primary, pulse.value)
                 } else {
                     colors.surfaceContainerHigh
                 }
@@ -633,14 +625,14 @@ internal data class DepthTap(
 private fun LfoDepthSlider(value: Float, onTap: (DepthTap) -> Unit, onChange: (Float) -> Unit) {
     val currentOnTap by rememberUpdatedState(onTap)
     val currentOnChange by rememberUpdatedState(onChange)
-    val accent = MaterialTheme.colorScheme.secondary
-    val handle = MaterialTheme.colorScheme.onSurface
+    val palette = LocalSequencerPalette.current
+    val accent = palette.depressed
+    val handle = palette.selection
     val outline = MaterialTheme.colorScheme.surfaceContainer
-    val spacing = AppTheme.dimens.paddingSmall
     Row(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small),
-        horizontalArrangement = Arrangement.spacedBy(spacing / 2),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Canvas(
@@ -707,12 +699,12 @@ private fun LfoDepthSlider(value: Float, onTap: (DepthTap) -> Unit, onChange: (F
                 Size(end - inset, 28.dp.toPx()),
                 CornerRadius(6.dp.toPx())
             )
-            // Dots between zero and the handle turn white in either direction.
+            // Highlight the interval from zero to the handle in either direction.
             repeat(19) { dot ->
                 val tick = dot + 1
                 val position = tick / 10f - 1f
                 val crossed = (position < 0f && position >= value) || (position > 0f && position <= value)
-                val color = if (crossed) Color.White else Color.Black
+                val color = if (crossed) palette.accent else palette.body
                 drawCircle(color, 1.6.dp.toPx(), Offset(inset + (end - inset) * tick / 20f, y))
             }
             val thumbTop = Offset(x - 5.dp.toPx(), y - 22.dp.toPx())
@@ -724,7 +716,7 @@ private fun LfoDepthSlider(value: Float, onTap: (DepthTap) -> Unit, onChange: (F
         Text(
             depthLabel(value),
             modifier = Modifier.widthIn(min = 52.dp),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = palette.accent,
             textAlign = TextAlign.End,
             style = MaterialTheme.typography.bodySmall
         )

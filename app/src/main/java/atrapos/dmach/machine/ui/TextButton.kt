@@ -1,6 +1,7 @@
 package atrapos.dmach.machine.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,6 +26,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.dropUnlessResumed
 import atrapos.dmach.R
 import atrapos.dmach.core.hapticClick
@@ -51,27 +53,41 @@ fun TextButton(
     textAlign: TextAlign = TextAlign.Unspecified,
     textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
     shape: CornerBasedShape = MaterialTheme.shapes.small,
+    buttonGroup: Int? = null,
     content: (@Composable (Color) -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val label = if (uppercase) text.uppercase() else text
     val pressed by interactionSource.collectIsPressedAsState()
     val mutedDescription = stringResource(R.string.channel_muted)
+    val focus = LocalFocusPalette.current
     val background = when {
         !enabled -> disabledBackground ?: MaterialTheme.colorScheme.surfaceContainerLow
         pressed && enabledBackground != null -> lerp(enabledBackground, MaterialTheme.colorScheme.onSurface, .2f)
         enabledBackground != null -> enabledBackground
         muted -> MutedChannel
+        focus != null && pressed -> focus.depressed
+        focus?.controls != null && buttonGroup != null -> focus.button(buttonGroup, selected)
+        focus != null && selected -> focus.voiceSelected
         selected && radioButton -> MaterialTheme.colorScheme.secondary
         pressed -> MaterialTheme.colorScheme.secondary
         selected -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val foreground = when {
+        focus != null && !enabled -> focus.voiceLabel.copy(alpha = .55f)
+        focus?.controls != null && buttonGroup != null -> focus.buttonInk(background, focus.label)
+        focus != null && (pressed || selected) -> focus.selection
+        focus != null -> focus.voiceLabel
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
         pressed && enabledBackground != null -> MaterialTheme.colorScheme.onSurface
         !muted && (pressed || selected) -> MaterialTheme.colorScheme.onSecondary
         else -> MaterialTheme.colorScheme.onSurface
+    }
+    val outline = when {
+        focus == null || !enabled -> Modifier
+        selected || pressed -> Modifier.border(1.dp, focus.selection, shape)
+        else -> Modifier.border(1.dp, focus.voiceOutline, shape)
     }
     val flashColor = MaterialTheme.colorScheme.onSurface
     Box(
@@ -91,6 +107,7 @@ fun TextButton(
                 indication = null
             )
             .then(faceModifier)
+            .then(outline)
             .background(
                 color = background,
                 shape = shape

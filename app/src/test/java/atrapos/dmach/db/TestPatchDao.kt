@@ -1,19 +1,30 @@
 package atrapos.dmach.db
 
 import atrapos.dmach.data.Patch
+import atrapos.dmach.data.Position
 import atrapos.dmach.data.Steps
 import atrapos.dmach.data.Swing
 import atrapos.dmach.data.Tempo
 import atrapos.dmach.data.defaultPatch
 import atrapos.dmach.db.PatchRepository.Companion.toEntity
 import atrapos.dmach.machine.state.Randomizer
+import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 
 internal suspend fun PatchRepository.acceptPatch(patch: Patch) {
-    if (workingPatch == null) activePatch().first()
+    if (workingPatch == null) activePatchWithSource().first()
     updatePatch { patch }
+}
+
+internal fun Patch.withPosition(position: Position): Patch {
+    val target = channels.getOrNull(selectedChannel) ?: return this
+    val index = target.selectedSetting
+    val original = target.settings.getOrNull(index) ?: return this
+    if (original.x == position.x && original.y == position.y) return this
+    val settings = target.settings.toPersistentList().set(index, original.copy(x = position.x, y = position.y))
+    return copy(channels = channels.set(selectedChannel, target.copy(settings = settings)))
 }
 
 class TestPatchDao : PatchDao {
@@ -49,6 +60,8 @@ class TestPatchDao : PatchDao {
     override suspend fun nextSavedOrder(): Long = 1
 
     override suspend fun getActivePatch(): PatchEntity = patch.toEntity(patch.title)
+
+    override suspend fun hasActivePatch(): Boolean = true
 
     override fun observeActivePatchExists(): Flow<Boolean> = flow { emit(true) }
 

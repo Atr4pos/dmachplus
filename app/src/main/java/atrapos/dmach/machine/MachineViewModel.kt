@@ -44,7 +44,9 @@ class MachineViewModel @Inject constructor(
     SettingsAction
 ) {
     val exports = ExportSession(repository, processor, viewModelScope)
+    val editStatus = processor.editStatus
     val audioStartFailed = processor.audioStartFailed
+    val notificationFailed = processor.notificationFailed
     val focusFailed = processor.focusFailed
     val settingsFailed = processor.settingsFailed
 

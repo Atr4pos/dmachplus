@@ -192,10 +192,13 @@ class PatchProcessorTests {
 
     @Test
     fun savePatch() = runBlocking {
+        val playback = mock(PlaybackController::class.java)
+        patchProcessor = PatchProcessor(repository, playbackController = playback)
         val title = "1337"
         val actual = processAction(SavePatchAction(title))
         val expected = SavePatchResult(false, title)
         assertThat(actual).isEqualTo(expected)
+        verify(playback).updateInfo(title, testDao.patch.tempo)
     }
 
     @Test

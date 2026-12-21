@@ -69,6 +69,7 @@ object PatchStateReducer : (ViewState, Result) -> ViewState {
             lfoSlotsRequired = null,
             lfoSlotsAvailable = null,
             loadTarget = "",
+            loadTargetBank = "User",
             showUnsavedChanges = false,
             showDelete = false,
             showOverwrite = false
@@ -78,7 +79,7 @@ object PatchStateReducer : (ViewState, Result) -> ViewState {
             showOverwrite = false
         )
         is ConfirmDeleteResult -> {
-            val state = if (result.draftChanged) invoke(previousState, DismissResult) else previousState
+            val state = if (result.cancelPending) invoke(previousState, DismissResult) else previousState
             state.copy(showDelete = false, title = result.title)
         }
         is SavePatchResult -> previousState.copy(

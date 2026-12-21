@@ -40,7 +40,7 @@ class AudioFocus(
 
     val audioFocus: Flow<Boolean> = combine(
         changes,
-        settingsRepository.settings.map { it.ignoreAudioFocus }.distinctUntilChanged()
+        settingsRepository.ignoreAudioFocus.distinctUntilChanged()
     ) { revision, ignoreAudioFocus ->
         synchronized(focusLock) {
             ignoreFocus = ignoreAudioFocus
@@ -65,7 +65,7 @@ class AudioFocus(
     // A one-shot drum hit needs the platform's initial decision on the timing of the press.
     // A sustained pitched note may wait for this specific request to gain focus.
     internal suspend fun requestTouchFocus(): TouchFocus {
-        val ignore = synchronized(focusLock) { ignoreFocus } ?: settingsRepository.settings.first().ignoreAudioFocus
+        val ignore = synchronized(focusLock) { ignoreFocus } ?: settingsRepository.ignoreAudioFocus.first()
         return synchronized(focusLock) {
             requestAudioFocus()
             val granted = evaluateFocus(ignoreFocus ?: ignore)

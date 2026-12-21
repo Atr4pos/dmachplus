@@ -59,6 +59,42 @@ class LiveRecorderTests {
     }
 
     @Test
+    fun refusedStopRetriesThenKeepsOneWaiterUntilManualRecovery() {
+        var requests = 0
+        val player = object : Kortholt.Player by mock<Kortholt.Player>() {
+            override fun sendBang(receiver: String) {
+                requests++
+                check(requests > 3)
+            }
+        }
+        val recorder = LiveRecorder(context, player, SavedStateHandle())
+        recorder.start()
+        val file = checkNotNull(recorder.take)
+        val observer = ReflectionHelpers.getField<FileObserver>(recorder, "observer")
+        observer.stopWatching()
+        try {
+            file.writeBytes(liveWave())
+            recorder.stop()
+            shadowOf(Looper.getMainLooper()).idleFor(6, TimeUnit.SECONDS)
+            awaitSave(recorder)
+            assertThat(requests).isEqualTo(3)
+            assertThat(recorder.retryStop).isTrue()
+            recorder.discard()
+            assertThat(file.exists()).isTrue()
+            recorder.stop()
+            assertThat(requests).isEqualTo(4)
+            observer.onEvent(FileObserver.CLOSE_WRITE, file.name)
+            shadowOf(Looper.getMainLooper()).idle()
+            awaitSave(recorder)
+            assertThat(recorder.retryStop).isFalse()
+            assertThat(recorder.error).isNull()
+            assertThat(recorder.take).isEqualTo(file)
+        } finally {
+            recorder.discard()
+        }
+    }
+
+    @Test
     fun lateCloseRecoversValidAudioAndRejectsZeroRateWithoutCrashing() {
         for (zeroRate in listOf(false, true)) {
             val recorder = LiveRecorder(context, mock(), SavedStateHandle())

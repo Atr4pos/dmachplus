@@ -5,6 +5,7 @@ import atrapos.dmach.data.FocusEffect
 import atrapos.dmach.data.Pan
 import atrapos.dmach.data.Patch
 import atrapos.dmach.data.Position
+import atrapos.dmach.data.PresetInfo
 import atrapos.dmach.data.PresetKey
 import atrapos.dmach.data.Steps
 import atrapos.dmach.data.Swing
@@ -44,20 +45,17 @@ data class ViewState(
     val settings: Settings = Settings(),
     val settingsReady: Boolean = false,
     val sequenceId: Int = 0,
-    val selectedStepChannel: Int = -1,
-    val selectedStep: Int = -1,
     val armedTarget: ArmedStep? = null,
+    val clipboardReady: Boolean = false,
     val transportRequested: Boolean = false,
     val sequence: PersistentList<Int> = Patch.EMPTY_SEQUENCE,
     val mutedChannels: PersistentSet<Int> = persistentSetOf(),
     val selectedChannel: Int = 0,
     val selectedSetting: Int = Channel.NONE.selectedSetting,
-    val settingId: Int = 0,
     val settingsSize: Int = Channel.NONE.settings.size,
     val hText: String = Channel.NONE.setting.hText,
     val vText: String = Channel.NONE.setting.vText,
     val position: Position? = Channel.NONE.setting.position,
-    val panId: Int = 0,
     val pan: Pan? = Channel.NONE.pan,
     val voiceSettings: List<List<atrapos.dmach.data.Setting>> = emptyList(),
     val voicePans: List<Pan> = emptyList(),
@@ -68,6 +66,12 @@ data class ViewState(
     val performance: atrapos.dmach.data.Performance = atrapos.dmach.data.Performance(),
     val lfoSource: Long = 0L
 ) {
+    internal fun withPresetInfo(info: PresetInfo, source: Long): ViewState {
+        if (source != lfoSource) return this
+        if (title == info.title && bank == info.bank && tempo == info.tempo && swing == info.swing) return this
+        return copy(title = info.title, bank = info.bank, tempo = info.tempo, swing = info.swing)
+    }
+
     val presetKey = PresetKey(bank, title)
     val keyboardTarget: ArmedStep?
         get() = armedTarget?.takeIf { !transportRequested && it.step < steps.value }

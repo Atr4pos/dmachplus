@@ -53,11 +53,6 @@ class PatchFiles @Inject constructor(
         FileProvider.getUriForFile(context, BuildConfig.APPLICATION_ID, snapshot)
     }
 
-    suspend fun read(uri: Uri): Patch = when (val document = readDocument(uri)) {
-        is PresetDocument.Complete -> document.patch
-        is PresetDocument.Instrument -> error("Expected a complete patch")
-    }
-
     suspend fun readDocument(uri: Uri): PresetDocument = withContext(IO) {
         val text = checkNotNull(context.contentResolver.openInputStream(uri)).use {
             var buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -124,10 +119,11 @@ class PatchFiles @Inject constructor(
     suspend fun write(uri: Uri, patch: Patch) = withContext(IO) {
         val file = PatchFile(
             format = "DMach+",
-            version = if (patch.performance.tracks.any { it.livePads.isNotEmpty() }) {
-                COMPLETE_PATCH_VERSION
-            } else {
-                VERSION_WITHOUT_LIVE_PADS
+            version = when {
+                patch.performance.tracks.any { it.ratchetArmed || it.randomArmed } -> COMPLETE_PATCH_VERSION
+                patch.performance.tracks.any { it.drumPad != null } -> VERSION_WITH_DRUM_PADS
+                patch.performance.tracks.any { it.livePads.isNotEmpty() } -> VERSION_WITH_LIVE_PADS
+                else -> VERSION_WITHOUT_LIVE_PADS
             },
             title = patch.title,
             sequence = patch.sequence,
@@ -246,7 +242,9 @@ class PatchFiles @Inject constructor(
 
     companion object {
         private const val VERSION_WITHOUT_LIVE_PADS = 12
-        private const val COMPLETE_PATCH_VERSION = 13
+        private const val VERSION_WITH_LIVE_PADS = 13
+        private const val VERSION_WITH_DRUM_PADS = 14
+        private const val COMPLETE_PATCH_VERSION = 15
         private const val CURRENT_CONTROL_LAYOUT_VERSION = 11
         private const val MAX_FILE_BYTES = 1024 * 1024
         private const val SHARE_RETENTION_MILLIS = 7L * 24 * 60 * 60 * 1000

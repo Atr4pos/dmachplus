@@ -138,6 +138,18 @@ Java_net_simno_kortholt_KortholtPlayer_nativeSetDefaultStreamValues(
     oboe::DefaultStreamValues::FramesPerBurst = (int32_t) framesPerBurst;
 }
 
+JNIEXPORT jint JNICALL
+Java_net_simno_kortholt_KortholtPlayer_nativeSendAxis(
+        JNIEnv *, jobject, jint channel, jint parameter, jfloat value
+) {
+    t_atom atoms[4];
+    libpd_set_float(atoms, 0.f);
+    libpd_set_float(atoms + 1, static_cast<float>(channel));
+    libpd_set_float(atoms + 2, static_cast<float>(parameter));
+    libpd_set_float(atoms + 3, value);
+    return libpd_list("dmach-performance", 4, atoms);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_net_simno_kortholt_KortholtPlayer_nativeCommitPreset(
         JNIEnv *env, jobject, jobjectArray names, jintArray sizes, jfloatArray values, jboolean edit

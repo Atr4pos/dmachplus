@@ -17,4 +17,3 @@ val OnSecondary = Surface
 val Tertiary = Color(0xffb02b2f)
 
 val MutedChannel = Color(0xff606a70)
-val PresetOutline = Color(0xff405361)

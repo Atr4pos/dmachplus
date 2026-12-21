@@ -13,52 +13,45 @@ import kotlinx.serialization.encoding.Encoder
 @Serializable(with = BassSynthSerializer::class)
 data class BassSynth(
     // Retired effect slots 45–47 remain stored but unused to preserve preset indices.
-    val values: List<Float> = BassControls.defaults
+    val values: List<Float> = BassControls.defaults,
+    val independentBands: Boolean = true
 ) {
     init {
         require(values.size == 65 && values.all { it.isFinite() && it in 0f..1f })
     }
 
     companion object {
-        fun legacy(): BassSynth = BassSynth().withValue(49, .375f).withValue(53, .75f)
+        fun legacy(): BassSynth = BassSynth(independentBands = false).withValue(49, .375f).withValue(53, .75f)
     }
 
-    fun withValue(index: Int, value: Float): BassSynth = copy(
-        values = values.mapIndexed { i, old -> if (i == index) value.coerceIn(0f, 1f) else old }
-    )
+    fun withValue(index: Int, value: Float): BassSynth {
+        if (index !in values.indices) return this
+        val updated = ArrayList(values)
+        updated[index] = value.coerceIn(0f, 1f)
+        return copy(values = updated)
+    }
 }
 
 /** Revision 1 stored zeros in slots that now have musical meanings. */
 @Serializable
 private data class StoredBass(
     val values: List<Float> = BassControls.defaults.mapIndexed { id, value -> if (id == 16) .125f else value },
-    val revision: Int = 1
+    val revision: Int = 1,
+    // Missing in older presets, whose neutral Pitch used the opposite oscillator's band.
+    val independentBands: Boolean = false
 )
 
 object BassSynthSerializer : KSerializer<BassSynth> {
     override val descriptor = StoredBass.serializer().descriptor
     override fun serialize(encoder: Encoder, value: BassSynth) =
-        StoredBass.serializer().serialize(encoder, StoredBass(value.values, 3))
+        StoredBass.serializer().serialize(
+            encoder,
+            StoredBass(value.values, BassControls.REVISION, value.independentBands)
+        )
 
     override fun deserialize(decoder: Decoder): BassSynth {
         val saved = StoredBass.serializer().deserialize(decoder)
-        require(saved.revision in 1..3)
-        return BassSynth(
-            if (saved.revision == 1) {
-                BassControls.upgradeFilterType(saved.values).mapIndexed { id, value ->
-                    when (id) {
-                        49 -> .375f // Preserve two-voice allocation.
-                        53 -> .75f // Preserve the former mono output.
-                        31, 32, 33, 43, 44, 45, 46, 47, 48 -> BassControls.defaults[id]
-                        else -> value
-                    }
-                }
-            } else if (saved.revision == 2) {
-                BassControls.upgradeFilterType(saved.values)
-            } else {
-                saved.values
-            }
-        )
+        return BassSynth(BassControls.upgrade(saved.values, saved.revision), saved.independentBands)
     }
 }
 
@@ -69,13 +62,29 @@ data class BassControl(
 )
 
 object BassControls {
+    const val REVISION = 4
+    const val OSC1_PITCH = 35
+    const val OSC2_PITCH = 36
+
     val filterTypes = persistentListOf("OFF", "LP24", "LP12", "BAND", "HIGH")
 
-    /** Preserve the four old type buckets when inserting OFF at the bottom. */
-    fun upgradeFilterType(values: List<Float>): List<Float> {
+    fun upgrade(values: List<Float>, revision: Int): List<Float> {
+        require(revision in 1..REVISION)
+        if (revision == REVISION) return values
         require(values.size == 65 && values.all { it.isFinite() && it in 0f..1f })
         return values.mapIndexed { id, value ->
-            if (id == 16) ((value * 4).toInt().coerceIn(0, 3) + 1.5f) / 5f else value
+            when {
+                // Slots 35 and 36 were unused through revision 3.
+                id == OSC1_PITCH || id == OSC2_PITCH -> .5f
+                revision <= 2 && id == 16 -> ((value * 4).toInt().coerceIn(0, 3) + 1.5f) / 5f
+                revision == 1 -> when (id) {
+                    49 -> .375f // Preserve two-voice allocation.
+                    53 -> .75f // Preserve the former mono output.
+                    31, 32, 33, 43, 44, 45, 46, 47, 48 -> defaults[id]
+                    else -> value
+                }
+                else -> value
+            }
         }
     }
 
@@ -126,7 +135,7 @@ object BassControls {
             12 -> .16667f
             13, 30, 42, 53 -> .25f
             31 -> 1f / 6f
-            32, 33 -> .5f
+            32, 33, OSC1_PITCH, OSC2_PITCH -> .5f
             48 -> 5f / 6f // POLY
             49 -> .875f // Four voices
             16 -> .3f // LP24; OFF occupies the first of five buckets.

@@ -52,7 +52,7 @@ internal fun LiveStepStrip(
     val expression = state.performance.expression
     val length = state.performance.tracks[channel].effectiveLength(state.steps)
     val mask = Patch.sequenceMask(channel)
-    val colors = MaterialTheme.colorScheme
+    val palette = LocalSequencerPalette.current
     val shape = MaterialTheme.shapes.small
     val dispatch by rememberUpdatedState(onAction)
     val feedback by rememberUpdatedState(onVelocityFeedback)
@@ -70,7 +70,7 @@ internal fun LiveStepStrip(
             }
             val enabled = step < length
             val checked = state.sequence[Patch.sequenceIndex(channel, step)] and mask != 0
-            val base = stepFaceColor(enabled, checked, step, expression.velocity(channel, step), colors.onSurface)
+            val base = stepFaceColor(enabled, checked, step, expression.velocity(channel, step), palette)
             val note = if (channel >= 6) expression.note(channel, step) else -1
             val label = if (enabled && checked && (channel < 6 || note >= 0)) {
                 stepLabel(expression, channel, step, note)
@@ -146,7 +146,7 @@ internal fun LiveStepStrip(
                     val flash = if (enabled && active) playhead.glow else 0f
                     if (flash > 0f) {
                         val brightness = if (checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS
-                        drawRect(lerp(base, colors.onSurface, flash * brightness))
+                        drawRect(lerp(base, palette.stepFlash, flash * brightness))
                     }
                 }.then(gesture).toggleable(value = checked, enabled = enabled, role = Role.Checkbox) {
                     toggleStep()

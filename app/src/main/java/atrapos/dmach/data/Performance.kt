@@ -57,7 +57,16 @@ data class TrackSettings(
     val ratchetRate: Int = 0,
     @OptIn(ExperimentalSerializationApi::class)
     @EncodeDefault(EncodeDefault.Mode.NEVER)
-    val livePads: Map<Int, LivePadAssignment> = emptyMap()
+    val livePads: Map<Int, LivePadAssignment> = emptyMap(),
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val drumPad: DrumAxes? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val ratchetArmed: Boolean = false,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val randomArmed: Boolean = false
 ) {
     init {
         require(volume in 0f..1f)
@@ -75,6 +84,22 @@ data class TrackSettings(
         fun mixerGain(volume: Float): Float = if (volume <= .5f) volume * 2f else 1f + (volume * 2f - 1f) * .9952623f
     }
 }
+
+@Serializable
+data class DrumAxes(
+    val x: Int,
+    val y: Int
+) {
+    fun availableIn(settings: List<Setting>): Boolean =
+        x != y &&
+            settings.any { it.hIndex == x || it.vIndex == x } &&
+            settings.any { it.hIndex == y || it.vIndex == y }
+}
+
+// Pitch is parameter zero on all six drums, even if an older file reordered the pages.
+fun TrackSettings.drumAxes(settings: List<Setting>): DrumAxes? =
+    drumPad?.takeIf { it.availableIn(settings) }
+        ?: settings.firstOrNull { it.hIndex == 0 }?.let { DrumAxes(it.hIndex, it.vIndex) }
 
 @Serializable
 data class LivePadAssignment(
@@ -301,16 +326,13 @@ data class Synth(
         require(lastNote in LOWEST_MIDI_NOTE..HIGHEST_MIDI_NOTE)
     }
 
-    fun withValue(index: Int, value: Float): Synth = copy(
-        values = values.mapIndexed { i, old ->
-            if (i == index) {
-                val bounded = value.coerceIn(0f, 1f)
-                if (index == SynthControls.FILTER_ROUTING) SynthControls.filterRouting(bounded) else bounded
-            } else {
-                old
-            }
-        }
-    )
+    fun withValue(index: Int, value: Float): Synth {
+        if (index !in values.indices) return this
+        val updated = ArrayList(values)
+        val bounded = value.coerceIn(0f, 1f)
+        updated[index] = if (index == SynthControls.FILTER_ROUTING) SynthControls.filterRouting(bounded) else bounded
+        return copy(values = updated)
+    }
 }
 
 /** Append missing filter controls to older patches without shifting stored IDs. */
@@ -349,9 +371,10 @@ data class SharedLfo(
         else -> 16.0 * 2.5.pow((rate - .667f) / (1f - .667f).toDouble())
     }
 
-    fun withValidRoutes(): SharedLfo = copy(
-        routes = routes.filter { LfoDestinations.supports(it.channel, it.parameter) }
-    )
+    internal inline fun withValidRoutes(remove: (ModulationRoute) -> Boolean = { false }): SharedLfo {
+        if (routes.none { remove(it) || !LfoDestinations.supports(it.channel, it.parameter) }) return this
+        return copy(routes = routes.filter { !remove(it) && LfoDestinations.supports(it.channel, it.parameter) })
+    }
 
     companion object {
         const val COUNT = 4

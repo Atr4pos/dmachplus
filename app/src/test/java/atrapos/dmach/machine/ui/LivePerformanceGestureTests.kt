@@ -7,6 +7,17 @@ import kotlinx.coroutines.yield
 import org.junit.Test
 
 class LivePerformanceGestureTests {
+    @Test
+    fun retiredRandomSwitchesKeepTheirNativeSlots() {
+        assertThat(RatchetCommand.RESERVED_8.ordinal).isEqualTo(8)
+        assertThat(RatchetCommand.RESERVED_9.ordinal).isEqualTo(9)
+        assertThat(RatchetCommand.ROOT_PRESS.ordinal).isEqualTo(10)
+        assertThat(RatchetCommand.LATCH_HIT.ordinal).isEqualTo(13)
+        assertThat(RatchetCommand.DIRECT_RANDOM_HOLD.ordinal).isEqualTo(16)
+        assertThat(RatchetCommand.DIRECT_RANDOM_RELEASE.ordinal).isEqualTo(17)
+        assertThat(RatchetCommand.ROOT_FOLLOW.ordinal).isEqualTo(18)
+    }
+
     private class Switches {
         val pair = LiveSwitchPair()
         val events = mutableListOf<String>()
@@ -104,6 +115,31 @@ class LivePerformanceGestureTests {
         switches.pair.cancel()
         assertThat(switches.touch(4, 20f, move = true)).isFalse()
         assertThat(switches.events).containsExactly("down0", "up0").inOrder()
+    }
+
+    @Test
+    fun focusSliderChangesSensitivityWithoutFlickeringAtIntermediateSpeeds() {
+        val motion = FocusSliderMotion()
+        motion.start(8f, 100L)
+        assertThat(motion.gain(1f, 16L)).isEqualTo(.5f)
+        assertThat(motion.gain(-.5f, 0L)).isEqualTo(.5f)
+        repeat(5) { assertThat(motion.gain(3f, 16L)).isEqualTo(.5f) }
+        assertThat(motion.gain(-6f, 16L)).isEqualTo(1f)
+        repeat(5) { assertThat(motion.gain(-3f, 16L)).isEqualTo(1f) }
+        repeat(4) { motion.gain(1f, 16L) }
+        assertThat(motion.gain(1f, 16L)).isEqualTo(.5f)
+    }
+
+    @Test
+    fun focusSliderResetsAfterPausesAndAtTheStartOfEachDrag() {
+        val motion = FocusSliderMotion()
+        motion.start(-8f, 16L)
+        assertThat(motion.gain(-4f, 8L)).isEqualTo(1f)
+        assertThat(motion.gain(1f, 200L)).isEqualTo(.5f)
+        motion.start(8f, 40L)
+        assertThat(motion.gain(1.6f, 8L)).isEqualTo(1f)
+        motion.start(-8f, 100L)
+        assertThat(motion.gain(-1.6f, 8L)).isEqualTo(.5f)
     }
 
     @Test

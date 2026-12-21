@@ -7,7 +7,6 @@ import android.os.Build
 import androidx.core.content.getSystemService
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import atrapos.dmach.settings.Settings
 import atrapos.dmach.settings.SettingsRepository
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.async
@@ -57,8 +56,8 @@ class AudioFocusTests {
         val shadowAudioManager = Shadows.shadowOf(audioManager)
         shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
 
-        whenever(settingsRepository.settings)
-            .doReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus)
+            .doReturn(flowOf(false))
 
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 
@@ -73,8 +72,8 @@ class AudioFocusTests {
         val shadowAudioManager = Shadows.shadowOf(audioManager)
         shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_DELAYED)
 
-        whenever(settingsRepository.settings)
-            .doReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus)
+            .doReturn(flowOf(false))
 
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 
@@ -92,7 +91,7 @@ class AudioFocusTests {
             AudioManager.AUDIOFOCUS_REQUEST_DELAYED,
             AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         )
-        whenever(settingsRepository.settings).thenReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus).thenReturn(flowOf(false))
         val focus = AudioFocus(manager, settingsRepository)
         assertThat(focus.requestTouchFocus()).isEqualTo(AudioFocus.TouchFocus(false))
         val waiting = focus.requestTouchFocus()
@@ -118,7 +117,7 @@ class AudioFocusTests {
         val manager = mock<AudioManager>()
         whenever(manager.requestAudioFocus(any<AudioFocusRequest>()))
             .thenReturn(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        whenever(settingsRepository.settings).thenReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus).thenReturn(flowOf(false))
         val focus = AudioFocus(manager, settingsRepository)
         focus.requestAudioFocus()
         var replace = true
@@ -147,8 +146,8 @@ class AudioFocusTests {
         val shadowAudioManager = Shadows.shadowOf(audioManager)
         shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
 
-        whenever(settingsRepository.settings)
-            .doReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus)
+            .doReturn(flowOf(false))
 
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 
@@ -162,7 +161,7 @@ class AudioFocusTests {
     fun explicitRequestRetriesAfterDenialWithTheSameCollector() = runBlocking {
         val manager = Shadows.shadowOf(audioManager)
         manager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
-        whenever(settingsRepository.settings).doReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus).doReturn(flowOf(false))
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 
         audioFocus.requestAudioFocus()
@@ -183,8 +182,8 @@ class AudioFocusTests {
         val shadowAudioManager = Shadows.shadowOf(audioManager)
         shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
 
-        whenever(settingsRepository.settings)
-            .doReturn(flowOf(Settings(ignoreAudioFocus = false)))
+        whenever(settingsRepository.ignoreAudioFocus)
+            .doReturn(flowOf(false))
 
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 
@@ -215,12 +214,12 @@ class AudioFocusTests {
         val manager = mock<AudioManager>()
         whenever(manager.requestAudioFocus(any<AudioFocusRequest>()))
             .thenReturn(AudioManager.AUDIOFOCUS_REQUEST_DELAYED)
-        val settings = MutableStateFlow(Settings(ignoreAudioFocus = false))
-        whenever(settingsRepository.settings).thenReturn(settings)
+        val settings = MutableStateFlow(false)
+        whenever(settingsRepository.ignoreAudioFocus).thenReturn(settings)
         val focus = AudioFocus(manager, settingsRepository)
         val abandoned = checkNotNull(focus.requestTouchFocus().delayed)
         focus.abandonAudioFocus()
-        settings.value = Settings(ignoreAudioFocus = true)
+        settings.value = true
         focus.requestAudioFocus()
         assertThat(focus.audioFocus.first()).isTrue()
         assertThat(abandoned.granted).isFalse()
@@ -230,8 +229,8 @@ class AudioFocusTests {
         val manager = mock<AudioManager>()
         whenever(manager.requestAudioFocus(any<AudioFocusRequest>()))
             .thenReturn(firstResponse, AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        val settings = MutableStateFlow(Settings(ignoreAudioFocus = false))
-        whenever(settingsRepository.settings).thenReturn(settings)
+        val settings = MutableStateFlow(false)
+        whenever(settingsRepository.ignoreAudioFocus).thenReturn(settings)
         val focus = AudioFocus(manager, settingsRepository)
         val requests = argumentCaptor<AudioFocusRequest>()
 
@@ -248,7 +247,7 @@ class AudioFocusTests {
             oldRequest,
             "getOnAudioFocusChangeListener"
         )
-        settings.value = Settings(ignoreAudioFocus = true)
+        settings.value = true
         assertThat(focus.audioFocus.first()).isTrue()
         pending?.let { assertThat(it.granted).isTrue() }
         verify(manager).abandonAudioFocusRequest(oldRequest)
@@ -256,7 +255,7 @@ class AudioFocusTests {
         assertThat(focus.audioFocus.first()).isTrue()
         pending?.let { assertThat(it.granted).isTrue() }
 
-        settings.value = Settings(ignoreAudioFocus = false)
+        settings.value = false
         assertThat(focus.audioFocus.first()).isTrue()
         pending?.let { assertThat(it.granted).isFalse() }
         verify(manager, times(2)).requestAudioFocus(requests.capture())
@@ -270,8 +269,8 @@ class AudioFocusTests {
         val shadowAudioManager = Shadows.shadowOf(audioManager)
         shadowAudioManager.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
 
-        whenever(settingsRepository.settings)
-            .doReturn(flowOf(Settings(ignoreAudioFocus = true)))
+        whenever(settingsRepository.ignoreAudioFocus)
+            .doReturn(flowOf(true))
 
         val audioFocus = AudioFocus(audioManager, settingsRepository)
 

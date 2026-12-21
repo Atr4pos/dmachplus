@@ -53,7 +53,7 @@ object PlaybackModule {
         settings: SettingsRepository,
         controller: dagger.Lazy<PlaybackController>
     ): WaveExporter = WaveExporter(context, kortholt, pureData::modalEchoWindowSeconds, snapshot = {
-        val fourNotes = settings.settings.first().fourNoteSynth
+        val fourNotes = settings.fourNoteSynth.first()
         val (patch, revision) = patches.currentDraft()
         RenderSnapshot(patch, fourNotes, controller.get().bypassedEffects, revision)
     }) {

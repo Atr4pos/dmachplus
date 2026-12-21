@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -96,6 +97,33 @@ class PatchProcessorRecoveryTests {
         ).inOrder()
         verify(repository, never()).deletePatch("Target", "User")
         verify(repository).deletePatch("Target", "Factory")
+    }
+
+    @Test
+    fun deletingPendingTargetCancelsOnlyTheMatchingBankAndTitle(): Unit = runBlocking {
+        for ((title, bank) in listOf("B" to "Factory", "B" to "User", "D" to "Factory")) {
+            val repository = mock<PatchRepository>()
+            val matches = title == "B" && bank == "Factory"
+            whenever(repository.selectIfClean("B", "Factory")).thenReturn("User", null)
+            whenever(repository.deletePatch(title, bank)).thenReturn(1)
+            whenever(repository.unsavedPatch()).thenReturn(defaultPatch().copy(title = "A", bank = "User"))
+            whenever(repository.insertPatch("C", "User")).thenReturn(true)
+            val processor = PatchProcessor(repository)
+            val state = processor(
+                flowOf(
+                    SelectPatchAction("B", "Factory"),
+                    SaveBeforeLoadAction("B", "Factory"),
+                    DeletePatchAction(title, bank),
+                    ConfirmDeleteAction(title, bank)
+                )
+            ).toList().fold(ViewState(), PatchStateReducer)
+            assertThat(state.loadTarget).isEqualTo(if (matches) "" else "B")
+            assertThat(state.pendingSaveBank).isEqualTo(if (matches) null else "User")
+            val result = processor(flowOf(SavePatchAction("C", "User", beforeLoad = !matches))).toList().single()
+            assertThat(result).isEqualTo(SavePatchResult(false, "C", "User"))
+            verify(repository).insertPatch("C", "User")
+            verify(repository, times(if (matches) 1 else 2)).selectIfClean("B", "Factory")
+        }
     }
 
     @Test

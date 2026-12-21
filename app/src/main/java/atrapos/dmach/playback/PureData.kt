@@ -2,6 +2,8 @@ package atrapos.dmach.playback
 
 import androidx.annotation.Size
 import atrapos.dmach.data.BassPitch
+import atrapos.dmach.data.BassSynth
+import atrapos.dmach.data.Channel
 import atrapos.dmach.data.Effects
 import atrapos.dmach.data.FocusEffect
 import atrapos.dmach.data.LfoDestinations
@@ -58,6 +60,7 @@ class PureData(
     private val sentSatSends = FloatArray(Patch.CHANNELS) { Float.NaN }
     private val sentDelaySends = FloatArray(Patch.CHANNELS) { Float.NaN }
     private val sentModalSends = FloatArray(Patch.CHANNELS) { Float.NaN }
+    private var sentChannels: List<Channel>? = null
     private var sentModal: ModalControls? = null
     private var modalBypassed = false
     private var sentEffects: List<Float>? = null
@@ -124,6 +127,15 @@ class PureData(
 
     private fun performance(vararg values: Number) = kortholt.sendList("dmach-performance", *values)
 
+    private fun sendAxis(channel: Int, parameter: Int, value: Float) {
+        val sink = kortholt
+        if (sink is AxisSink) {
+            sink.sendAxis(channel, parameter, value)
+        } else {
+            sink.sendList("dmach-performance", 0, channel, parameter, value)
+        }
+    }
+
     fun liveDrumHit(channel: Int, semitone: Int) = NativeSequencer.liveDrumHit(channel, semitone)
     fun drumHit(channel: Int, command: Int, semitone: Int = 0): Long =
         NativeSequencer.drumHit(channel, command, semitone)
@@ -132,31 +144,110 @@ class PureData(
 
     fun changeTrackLength(channel: Int, length: Int?) = performance(35, channel, length ?: 0)
 
+    internal fun changeRandomArms(value: Performance) {
+        var mask = 0
+        value.tracks.forEachIndexed { index, track ->
+            if (track.randomArmed) mask = mask or (1 shl index)
+        }
+        performance(47, mask)
+    }
+
+    // History is a live edit. Keep the clock, held voices and effect tails running.
+    internal fun restoreEdit(previous: Patch, patch: Patch, singleCell: Int = -1) = editSequence {
+        val old = previous.performance
+        val next = patch.performance
+        var randomArmsChanged = false
+        next.tracks.forEachIndexed { index, track ->
+            val prior = old.tracks[index]
+            if (prior.randomArmed != track.randomArmed) randomArmsChanged = true
+            if (prior.volume != track.volume) changeMixerGain(index, track.mixerGain())
+            if (prior.ratchetRate != track.ratchetRate) {
+                performance(35, index, track.lengthOverride ?: 0, track.ratchetRate)
+            } else if (prior.lengthOverride != track.lengthOverride) {
+                changeTrackLength(index, track.lengthOverride)
+            }
+        }
+        if (randomArmsChanged) changeRandomArms(next)
+        if (singleCell >= 0) {
+            changeEditedStep(old.expression, next.expression, singleCell / Patch.STEPS, singleCell % Patch.STEPS)
+        } else if (next.expression != old.expression) {
+            changeExpression(next.expression)
+        }
+        if (patch.sequence != previous.sequence) changeSequence(patch.mutedSequence(), patch.sequence)
+        if (patch.steps != previous.steps) changeSteps(patch.steps)
+        if (patch.swing != previous.swing) changeSwing(patch.swing)
+        var sendsChanged = false
+        patch.channels.forEachIndexed { index, channel ->
+            val prior = previous.channels[index]
+            if (channel.pan != prior.pan) changePan(channel.name, channel.pan)
+            if (channel.plateauSend != prior.plateauSend ||
+                channel.delaySend != prior.delaySend ||
+                channel.saturationSend != prior.saturationSend ||
+                channel.modalSend != prior.modalSend
+            ) {
+                sendsChanged = true
+            }
+            channel.settings.forEachIndexed { pad, setting ->
+                val oldSetting = prior.settings.getOrNull(pad)
+                if (setting != oldSetting) changeSetting(channel.name, setting, oldSetting?.position)
+            }
+        }
+        if (patch.tempo != previous.tempo) {
+            changeTempoAndEffects(patch)
+        } else if (sendsChanged || patch.effects != previous.effects) {
+            changeEffects(patch)
+        }
+        if (next.bass.independentBands != old.bass.independentBands) changeBassBands(next.bass)
+        next.bass.values.forEachIndexed { id, value ->
+            if (value != old.bass.values[id]) changeBassParameter(id, value)
+        }
+        if (next.synth.lastNote != old.synth.lastNote) changeSynthFallback(next.synth.lastNote)
+        next.synth.values.forEachIndexed { id, value ->
+            if (value != old.synth.values[id]) changeSynthParameter(id, value)
+        }
+        next.lfos.forEachIndexed { index, lfo ->
+            if (lfo != old.lfos[index]) changeLfo(index, lfo)
+        }
+    }
+
     fun changePerformance(value: Performance) {
         value.tracks.forEachIndexed { channel, track ->
             // Full recall also seeds the ratchet base rate. Gestures never restore a UI snapshot.
             performance(35, channel, track.lengthOverride ?: 0, track.ratchetRate)
             changeMixerGain(channel, track.mixerGain())
         }
+        changeRandomArms(value)
         performance(11)
         changeExpression(value.expression)
-        value.synth.values.forEachIndexed { index, parameter -> changeSynthParameter(index, parameter) }
-        sendBassSound(value.bass.values)
+        sendSynthSound(value.synth.values)
+        sendBassSound(value.bass)
         recallLfos(value.lfos)
         // Legacy latch fields remain in presets, but are no longer restored for playback.
         changeSynthFallback(value.synth.lastNote)
     }
 
-    fun changeSynthParameter(index: Int, value: Float) = performance(0, 7, index, value)
+    internal fun sendSynthSound(values: List<Float>) {
+        // OSC 1 has no source, OSC 2 has a fixed source, and legacy Gate is disconnected.
+        values.forEachIndexed { id, value ->
+            if (id !in 7..10 && id != 21 && id != 48) changeSynthParameter(id, value)
+        }
+    }
+
+    fun changeSynthParameter(index: Int, value: Float) = sendAxis(7, index, value)
     fun changeSynthFallback(note: Int) = performance(23, note)
     fun synthNotes(notes: List<Int>, held: Boolean) =
         performance(if (held) 2 else 3, *notes.toTypedArray())
     fun releaseBassPad() = performance(26, -1)
 
+    internal fun changeBassBands(bass: BassSynth) =
+        kortholt.sendFloat("dmbb-independent-bands", if (bass.independentBands) 1f else 0f)
+
     // Keep all 65 stored values. Command 29 accepts only livePadParameter(6, id)
     // mappings. Pitch comes from the separate XY controls.
-    internal fun sendBassSound(values: List<Float>) {
-        for (id in 1..34) changeBassParameter(id, values[id])
+    internal fun sendBassSound(bass: BassSynth) {
+        changeBassBands(bass)
+        val values = bass.values
+        for (id in 1..36) changeBassParameter(id, values[id])
         for (id in 40..44) changeBassParameter(id, values[id])
         changeBassParameter(48, values[48])
         changeBassParameter(49, values[49])
@@ -275,6 +366,7 @@ class PureData(
         sentDelaySends.fill(Float.NaN)
         sentSatSends.fill(Float.NaN)
         sentModalSends.fill(Float.NaN)
+        sentChannels = null
         sentModal = null
         sentEffects = null
         sentEffectsSource = null
@@ -320,6 +412,29 @@ class PureData(
         sentOccupied = occupancy
         sequenceSource = occupied
         if (changed) logSequence("PureData", sequence)
+    }
+
+    @Synchronized
+    fun changeMutedLane(patch: Patch, channel: Int) {
+        val sent = sentSequence
+        if (sequenceSource !== patch.sequence || sent == null || sentOccupied == null) {
+            changeSequence(patch.mutedSequence(), patch.sequence)
+            return
+        }
+        sequenceSource = null
+        val start = Patch.sequenceIndex(channel, 0)
+        val mask = Patch.sequenceMask(channel)
+        val muted = channel in patch.mutedChannels
+        for (step in 0 until Patch.STEPS) {
+            val index = start + step
+            val occupied = patch.sequence[index]
+            val bits = if (muted) sent[index] and mask.inv() else sent[index] or (occupied and mask)
+            if (bits != sent[index]) {
+                performance(22, start / Patch.STEPS, step, occupied, bits)
+                sent[index] = bits
+            }
+        }
+        sequenceSource = patch.sequence
     }
 
     @Synchronized
@@ -462,8 +577,34 @@ class PureData(
         }
         val y = setting.y
         val instrument = channelNames.indexOf(channel)
-        if (previous?.x != setting.x) performance(0, instrument, setting.hIndex, x)
-        if (previous?.y != y) performance(0, instrument, setting.vIndex, y)
+        if (previous?.x != setting.x) sendAxis(instrument, setting.hIndex, x)
+        if (previous?.y != y) sendAxis(instrument, setting.vIndex, y)
+    }
+
+    @Synchronized
+    fun changeSend(before: Patch, patch: Patch, index: Int, effect: FocusEffect) {
+        if (sentChannels !== before.channels ||
+            sentEffectsSource !== patch.effects ||
+            sentEffectsTempo != patch.tempo.value
+        ) {
+            changeEffects(patch)
+            return
+        }
+        val channel = patch.channels[index]
+        when (effect) {
+            FocusEffect.MODAL -> sendGain(sentModalSends, index, SharedLfo.MODAL_SEND, channel.modalSend)
+            FocusEffect.PLATEAU -> sendGain(sentReverbSends, index, SharedLfo.REVERB_SEND, channel.plateauSend)
+            FocusEffect.SAT -> sendGain(sentSatSends, index, SharedLfo.SAT_SEND, channel.saturationSend)
+            FocusEffect.DELAY -> sendGain(sentDelaySends, index, SharedLfo.DELAY_SEND, channel.delaySend)
+        }
+        sentChannels = patch.channels
+    }
+
+    private fun sendGain(cache: FloatArray, index: Int, parameter: Int, gain: Float) {
+        if (cache[index] == gain) return
+        sentChannels = null
+        sendAxis(index, parameter, gain)
+        cache[index] = gain
     }
 
     @Synchronized
@@ -479,23 +620,12 @@ class PureData(
             sentModal = modal
         }
         patch.channels.forEachIndexed { index, channel ->
-            if (sentModalSends[index] != channel.modalSend) {
-                performance(0, index, SharedLfo.MODAL_SEND, channel.modalSend)
-                sentModalSends[index] = channel.modalSend
-            }
-            if (sentReverbSends[index] != channel.plateauSend) {
-                performance(0, index, SharedLfo.REVERB_SEND, channel.plateauSend)
-                sentReverbSends[index] = channel.plateauSend
-            }
-            if (sentSatSends[index] != channel.saturationSend) {
-                performance(0, index, SharedLfo.SAT_SEND, channel.saturationSend)
-                sentSatSends[index] = channel.saturationSend
-            }
-            if (sentDelaySends[index] != channel.delaySend) {
-                performance(0, index, SharedLfo.DELAY_SEND, channel.delaySend)
-                sentDelaySends[index] = channel.delaySend
-            }
+            sendGain(sentModalSends, index, SharedLfo.MODAL_SEND, channel.modalSend)
+            sendGain(sentReverbSends, index, SharedLfo.REVERB_SEND, channel.plateauSend)
+            sendGain(sentSatSends, index, SharedLfo.SAT_SEND, channel.saturationSend)
+            sendGain(sentDelaySends, index, SharedLfo.DELAY_SEND, channel.delaySend)
         }
+        sentChannels = patch.channels
         val tempo = patch.tempo.value
         if (!includeTempo &&
             sentEffectsTempo == tempo &&
@@ -529,13 +659,16 @@ class PureData(
     @Synchronized
     fun setEffectBypass(mask: Int) {
         val satBit = FocusEffect.SAT.bypassBit
-        performance(37, if (mask and satBit != 0) 1 else 0)
-        kortholt.sendFloat("dmach-fx-bypass", (mask and satBit.inv()).toFloat())
+        // Validate both receivers before changing either bypass state on the live engine.
+        editSequence {
+            performance(37, if (mask and satBit != 0) 1 else 0)
+            kortholt.sendFloat("dmach-fx-bypass", (mask and satBit.inv()).toFloat())
+        }
         modalBypassed = mask and FocusEffect.MODAL.bypassBit != 0
     }
 
     fun changePan(channel: String, pan: Pan) {
-        performance(0, channelNames.indexOf(channel), 63, pan.value)
+        sendAxis(channelNames.indexOf(channel), 63, pan.value)
     }
 
     fun changeSwing(swing: Swing) {

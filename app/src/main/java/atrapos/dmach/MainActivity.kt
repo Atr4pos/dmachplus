@@ -10,18 +10,34 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import atrapos.dmach.core.CoreDialog
+import atrapos.dmach.db.PresetRecovery
 import atrapos.dmach.machine.MachineScreen
 import atrapos.dmach.machine.state.ViewState
+import atrapos.dmach.machine.ui.palette
 import atrapos.dmach.patch.PatchScreen
 import atrapos.dmach.playback.PlaybackController
+import atrapos.dmach.settings.ThemeChoice
 import atrapos.dmach.theme.AppTheme
 import atrapos.dmach.util.StartupDiagnostics
 import atrapos.dmach.util.dumpBenchmark
@@ -55,6 +71,9 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var playbackController: PlaybackController
 
+    @Inject
+    lateinit var presetRecovery: PresetRecovery
+
     override fun onCreate(savedInstanceState: Bundle?) {
         StartupDiagnostics.event("activity.onCreate.begin")
         enableEdgeToEdge()
@@ -84,16 +103,49 @@ class MainActivity : ComponentActivity() {
                             exitTransition = { fadeOut(animationSpec = tween(200)) }
                         ) {
                             composable<Destination.Machine> {
-                                MachineScreen(navigateToPatch = { navController.navigate(Destination.Patch(it)) })
+                                MachineScreen(navigateToPatch = { bank, theme, lightMode ->
+                                    navController.navigate(Destination.Patch(bank, theme.name, lightMode))
+                                })
                             }
-                            composable<Destination.Patch> {
-                                PatchScreen(navigateUp = navController::navigateUp)
+                            composable<Destination.Patch> { entry ->
+                                val route = entry.toRoute<Destination.Patch>()
+                                val palette = ThemeChoice.fromName(route.theme).palette(route.lightMode)
+                                MaterialTheme(colorScheme = palette.focusColors) {
+                                    Surface(Modifier.fillMaxSize()) {
+                                        PatchScreen(navigateUp = navController::navigateUp)
+                                    }
+                                }
                             }
                         }
+                        StartupPresetChooser(presetRecovery)
                     }
                 }
             }
         }
         StartupDiagnostics.event("activity.onCreate.end")
+    }
+}
+
+@Composable
+private fun StartupPresetChooser(recovery: PresetRecovery) {
+    val pending by recovery.request.collectAsStateWithLifecycle()
+    val request = pending ?: return
+    CoreDialog(
+        onDismiss = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+    ) {
+        LazyColumn {
+            item {
+                Text(stringResource(R.string.choose_startup_preset), style = MaterialTheme.typography.titleMedium)
+            }
+            items(request.presets) { preset ->
+                TextButton(
+                    onClick = { request.selection.complete(preset) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("${preset.bank} / ${preset.title}")
+                }
+            }
+        }
     }
 }

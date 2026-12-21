@@ -36,7 +36,7 @@ void (*unlockPd)();
 t_class* oscillatorClass = nullptr;
 t_class* controlClass = nullptr;
 constexpr float tau = 6.28318530718f;
-constexpr int parameterCount = 55;
+constexpr int oscillatorParametersCount = 3 * 11;
 constexpr int lfoCount = 4;
 constexpr int saturationSend = 79;
 constexpr int ratchetRateDestination = 80;
@@ -75,7 +75,7 @@ bool isModalControl(int parameter) {
 float bounded(float value, float low = 0.f, float high = 1.f) { return std::clamp(value, low, high); }
 
 struct Oscillators {
-    float values[parameterCount]{};
+    float values[oscillatorParametersCount]{};
     float phase[3]{}, previous[3]{}, pitch[3]{1.f, 1.f, 1.f};
     float shape[3]{}, fold[3]{}, width[3]{.5f, .5f, .5f}, level[3]{};
     float rate = 48000.f;
@@ -92,11 +92,11 @@ void oscillatorParameters(OscillatorObject* x, t_symbol*, int count, t_atom* ato
     if (count != 2 || atoms[0].a_type != A_FLOAT || atoms[1].a_type != A_FLOAT) return;
     const int id = static_cast<int>(atoms[0].a_w.w_float);
     const float value = atoms[1].a_w.w_float;
-    if (id < 0 || id >= parameterCount || !std::isfinite(value)) return;
+    if (id < 0 || id >= oscillatorParametersCount || !std::isfinite(value)) return;
     auto& e = *x->engine;
     e.values[id] = bounded(value);
     const int osc = id / 11, parameter = id % 11;
-    if (osc < 3 && (parameter == 1 || parameter == 2)) {
+    if (parameter == 1 || parameter == 2) {
         e.pitch[osc] = std::exp2((48.f * e.values[osc * 11 + 1] - 24.f +
             (2.f * e.values[osc * 11 + 2] - 1.f)) / 12.f);
     }
@@ -180,14 +180,14 @@ t_int* oscillatorPerform(t_int* w) {
     DMACH_TIME_STAGE(Oscillator);
     auto& e = *reinterpret_cast<OscillatorObject*>(w[1])->engine;
     unsigned needed = 0;
-    for (int osc = 0; osc < 3; ++osc) {
+    // A ring source is needed only if its consumer runs. FM also drives silent phase.
+    for (int osc = 2; osc >= 0; --osc) {
         const float* p = e.values + osc * 11;
         // Only settle a zero-target ramp when another sample cannot reduce it.
         const float level = e.level[osc];
         if (p[3] == 0.f && level > 0.f && level - level * .002f == level) e.level[osc] = 0.f;
         if (p[3] != 0.f || e.level[osc] != 0.f) needed |= 1u << osc;
-        // FM and ring read the source waveform earlier in this same sample.
-        if (osc > 0 && (p[8] > 0.f || p[9] > 0.f)) {
+        if (osc > 0 && (p[8] > 0.f || (p[9] > 0.f && (needed & (1u << osc))))) {
             needed |= 1u << oscillatorSource(osc, p);
         }
     }
@@ -262,6 +262,10 @@ struct Ratchet {
     bool active() const { return holding() || !taps.empty(); }
     bool rolling() const { return !taps.empty() || (holding() && hit.sounding()); }
     bool randomEnabled() const;
+    void setRandomArmed(bool armed) {
+        randomArmed = armed;
+        if (!armed) rootPressed = followingRoot = hasRoot = false;
+    }
     void captureRoot(const RatchetHit& source) {
         if (!source.sounding()) return;
         root = channel < 6 ? source.drumSemitone : source.notes[0];
@@ -270,10 +274,10 @@ struct Ratchet {
     }
 };
 // In the same order as the Kotlin RatchetCommand.
-enum class RatchetCommand { StepHold, StepRelease, VoicePress, VoiceTap, VoiceHold, VoiceRelease, Rate, Clear, RandomStart, RandomEnd, RootPress, RootRelease, RootTap, LatchHit, DirectHold, DirectRelease, DirectRandomHold, DirectRandomRelease, RootFollow };
+enum class RatchetCommand { StepHold, StepRelease, VoicePress, VoiceTap, VoiceHold, VoiceRelease, Rate, Clear, Reserved8, Reserved9, RootPress, RootRelease, RootTap, LatchHit, DirectHold, DirectRelease, DirectRandomHold, DirectRandomRelease, RootFollow };
 struct Control {
     Ratchet ratchets[8];
-    uint32_t pitchSeed = 1;
+    uint32_t pitchSeed = 1, exportPitchSeed = 1;
     double stepTime = 0., stepDuration = 125., swing = 0.;
     int stepPhase = 0;
     t_clock* tick = nullptr;
@@ -302,6 +306,7 @@ struct Control {
     t_symbol* modal = nullptr;
     t_symbol* notes[8]{};
     t_symbol* list = nullptr;
+    t_symbol *bassControls = nullptr, *bassPitch = nullptr;
     t_symbol* velocityReceivers[6]{};
     t_symbol* hitReceivers[7]{};
     t_symbol* drumTriggers[6]{};
@@ -358,7 +363,7 @@ struct Control {
     float directBassBase[65]{};
     float base[8][modulationParameters]{}, last[8][modulationParameters]{};
     bool valid[8][modulationParameters]{};
-    bool routed[8][modulationParameters]{};
+    uint8_t routed[8][modulationParameters]{};
     // One bit per contributing LFO. Preserve channel/parameter order on the Pd thread.
     static_assert(lfoCount <= 8 && modulationParameters <= 256);
     struct Destination { uint8_t channel, parameter, sources; };
@@ -384,7 +389,7 @@ struct Control {
 struct ControlObject { t_object object; Control* engine; };
 
 bool Ratchet::randomEnabled() const {
-    return (randomArmed || randomHeld) && !owner->exporting;
+    return randomArmed || (randomHeld && !owner->exporting);
 }
 
 void bassOff(BassSlot* slot) {
@@ -571,7 +576,7 @@ void clearRatchets(Control& e) {
         clearRatchet(r);
         r.lastProgrammed = {};
         r.lastSounding = {};
-        // The LIVE row owns randomArmed across transport resets. Temporary gestures end here.
+        // The preset owns randomArmed across transport resets. Temporary gestures end here.
         r.randomHeld = r.rootPressed = r.followingRoot = r.hasRoot = false;
     }
 }
@@ -639,15 +644,17 @@ void sendDirectBass(Control& e, int id, float value) {
             for (auto& voice : e.bassVoices) if (voice.on) bassStart(e, voice, voice.note, 1.f, voice.live, true);
         }
     }
+    // These controls are fully handled above and have no Pd route.
+    if (id == 31 || id == 32 || id == 33 || id == 49) return;
     t_atom params[2]; SETFLOAT(params, static_cast<float>(id)); SETFLOAT(params + 1, value);
-    auto* receiver = sym("dmach-bass-controls");
+    auto* receiver = e.bassControls;
     if (receiver->s_thing) sendList(receiver->s_thing, e.list, 2, params);
 }
 
 // Direct BASS controls use a separate receiver above the modulation slot range.
 int livePadParameter(int channel, int id) {
     if (channel != 6) return id >= 0 && id < 64 ? id : -1;
-    if (id == 31 || id == 32 || id == 33 || id == 48 || id == 49 || id == 53) return 64 + id;
+    if (id == 31 || id == 32 || id == 33 || id == 35 || id == 36 || id == 48 || id == 49 || id == 53) return 64 + id;
     if (id == 64) return 54;
     if (id == 43 || id == 44) return 55 + id - 43;
     const auto* found = std::find(std::begin(bassParameters), std::end(bassParameters), id);
@@ -666,10 +673,10 @@ void sendParameter(Control& e, int channel, int parameter, float value) {
     // Retired BASS effect destinations remain inert for older saved LFO routes.
     if (channel == 6 && parameter >= 57 && parameter <= 59) return;
     if (channel == 6 && parameter == 0) {
-        auto* pitch = sym("dmach-bass-pitch");
+        auto* pitch = e.bassPitch;
         if (pitch->s_thing) sendFloat(pitch->s_thing, (value - e.base[6][0]) * 48.f + e.liveBend[6] / 100.f);
     } else if (channel == 6 && parameter >= 55 && parameter <= 56) {
-        auto* receiver = sym("dmach-bass-controls");
+        auto* receiver = e.bassControls;
         t_atom params[2]; SETFLOAT(params, static_cast<float>(43 + parameter - 55)); SETFLOAT(params + 1, value);
         if (receiver->s_thing) sendList(receiver->s_thing, e.list, 2, params);
     } else if (channel == 6 && parameter == 20 + static_cast<int>(std::size(bassParameters))) {
@@ -682,7 +689,7 @@ void sendParameter(Control& e, int channel, int parameter, float value) {
             const float releaseMs = 5.f * std::pow(1600.f, value);
             for (auto& slot : e.bassVoices) slot.releaseMs = releaseMs;
         }
-        auto* receiver = sym("dmach-bass-controls");
+        auto* receiver = e.bassControls;
         t_atom params[2]; SETFLOAT(params, static_cast<float>(id)); SETFLOAT(params + 1, value);
         if (receiver->s_thing) sendList(receiver->s_thing, e.list, 2, params);
     } else if (parameter == 61 || parameter == 62) {
@@ -885,7 +892,7 @@ void rebuildDestinations(Control& e, bool membershipChanged) {
                 // Restore only after the last enabled LFO leaves this target.
                 sendParameter(e, channel, parameter, e.base[channel][parameter]);
             }
-            e.routed[channel][parameter] = sources != 0;
+            e.routed[channel][parameter] = sources;
         }
     }
 }
@@ -893,8 +900,8 @@ void rebuildDestinations(Control& e, bool membershipChanged) {
 template<size_t N>
 void sendChangedControls(Control& e, t_symbol* receiver, const float (&values)[N], float* last,
                          bool changed = false) {
-    for (size_t i = 0; i < N; ++i)
-        changed |= !std::isfinite(last[i]) || (values[i] == 0.f && last[i] != 0.f) ||
+    for (size_t i = 0; !changed && i < N; ++i)
+        changed = !std::isfinite(last[i]) || (values[i] == 0.f && last[i] != 0.f) ||
                    std::abs(values[i] - last[i]) > .00001f;
     if (!changed) return;
     if (!receiver->s_thing) {
@@ -911,6 +918,30 @@ float lfoValue(const Lfo& lfo) {
     return lfo.wave == 4 ? std::sin(tau * lfo.phase) :
         lfo.wave == 0 ? 1.f - 2.f * lfo.phase : lfo.wave == 1 ? 2.f * lfo.phase - 1.f :
         lfo.wave == 2 ? (lfo.phase < .5f ? 1.f : -1.f) : lfo.held;
+}
+
+void modulateDestination(Control& e, int channel, int parameter, unsigned sources) {
+    if (e.livePads[0].channel == channel || e.livePads[1].channel == channel) {
+        if (const auto* held = heldPadValue(e, channel, parameter)) {
+            if (*held != e.last[channel][parameter]) sendParameter(e, channel, parameter, *held);
+            return;
+        }
+    }
+    float value = e.base[channel][parameter];
+    // Sum all contributors, including steady ones, in the original LFO order.
+    for (unsigned bits = sources; bits; bits &= bits - 1) {
+        const auto& lfo = e.lfo[__builtin_ctz(bits)];
+        value += lfo.lastWave * lfo.depth[channel][parameter];
+    }
+    value = bounded(value, 0.f, channel == 6 && parameter == 0 ? bassPitchMaximum : 1.f);
+    const float last = e.last[channel][parameter];
+    // Even a sub-threshold gain can hold a switched return awake.
+    const bool voiceSend = parameter == 61 || parameter == 62 || parameter == saturationSend || parameter == modalSend;
+    const bool closeSend = voiceSend && value == 0.f && last != 0.f;
+    if (closeSend || !std::isfinite(last) || std::abs(value - last) > .00001f ||
+        (parameter == ratchetRateDestination && ratchetDivision(value) != e.ratchets[channel].rate)) {
+        sendParameter(e, channel, parameter, value);
+    }
 }
 
 void modulate(Control& e, bool advance) {
@@ -938,27 +969,7 @@ void modulate(Control& e, bool advance) {
         const auto [channel, parameter, sources] = e.destinations[target];
         if (!(sources & changedSources)) continue;
         if (!e.valid[channel][parameter]) continue;
-        if (e.livePads[0].channel == channel || e.livePads[1].channel == channel) {
-            if (const auto* held = heldPadValue(e, channel, parameter)) {
-                if (*held != e.last[channel][parameter]) sendParameter(e, channel, parameter, *held);
-                continue;
-            }
-        }
-        float value = e.base[channel][parameter];
-        // Sum all contributors, including steady ones, in the original LFO order.
-        for (unsigned bits = sources; bits; bits &= bits - 1) {
-            const auto& lfo = e.lfo[__builtin_ctz(bits)];
-            value += lfo.lastWave * lfo.depth[channel][parameter];
-        }
-        value = bounded(value, 0.f, channel == 6 && parameter == 0 ? bassPitchMaximum : 1.f);
-        const float last = e.last[channel][parameter];
-        // Even a sub-threshold gain can hold a switched return awake.
-        const bool voiceSend = parameter == 61 || parameter == 62 || parameter == saturationSend || parameter == modalSend;
-        const bool closeSend = voiceSend && value == 0.f && last != 0.f;
-        if (closeSend || !std::isfinite(last) || std::abs(value - last) > .00001f ||
-            (parameter == ratchetRateDestination && ratchetDivision(value) != e.ratchets[channel].rate)) {
-            sendParameter(e, channel, parameter, value);
-        }
+        modulateDestination(e, channel, parameter, sources);
     }
     // A missing receiver leaves its cache invalid. Retry even on a steady waveform.
     if (e.effectsValid && (refresh || (changedSources & e.effectSources) ||
@@ -1136,7 +1147,7 @@ void randomizeHit(Ratchet& r, RatchetHit& hit) {
         }
     }
     if (!cache.count) return;
-    auto& seed = r.owner->pitchSeed;
+    auto& seed = r.owner->exporting ? r.owner->exportPitchSeed : r.owner->pitchSeed;
     seed = seed * 1664525u + 1013904223u;
     const int shift = cache.shifts[(uint64_t(seed) * cache.count) >> 32];
     if (drum) {
@@ -1281,7 +1292,13 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
         if (channel == 6 && parameter == 0) e.last[6][0] = std::numeric_limits<float>::quiet_NaN();
         if (!e.routed[channel][parameter]) {
             sendParameter(e, channel, parameter, e.base[channel][parameter]);
-        } else modulate(e, false);
+        } else if (e.stagingPreset || e.refreshModulation ||
+                   (e.effectsValid && (!std::isfinite(e.effectLast[0]) || !std::isfinite(e.effectLast[satDriveIndex]) ||
+                    !std::isfinite(e.effectLast[satTrimIndex]))) || (e.modalValid && !std::isfinite(e.modalLast[0]))) {
+            modulate(e, false);
+        } else {
+            modulateDestination(e, channel, parameter, e.routed[channel][parameter]);
+        }
     } else if ((command == 2 || command == 3) && count <= 9) {
         bool* destination = command == 2 ? e.held : e.live;
         // LIVE and Focus share key messages. Only a patch edit or recall changes the fallback.
@@ -1378,6 +1395,7 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
         rebuildDestinations(e, membershipChanged);
         modulate(e, false);
     } else if (command == 8) {
+        if (e.exporting) e.exportPitchSeed = 1;
         e.sequenceChordCount = 0;
         rewindPlayhead(e); e.gateStep = -1; e.sequencePitch = -1;
         e.playing = true; e.open = false; unsetClock(e.gate);
@@ -1596,13 +1614,18 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
             if (r.rolling()) scheduleRatchet(r);
         }
         // Synchronous lane receivers have now reported the hits that passed their gates.
-        publishPlayhead(globalStep, positions, e.triggeredLanes, boundaryRepeats);
+        publishPlayhead(globalStep, positions, e.triggeredLanes, boundaryRepeats, e.stepDuration);
     } else if (command == 39 && count == 3 && n(1) >= 0 && n(1) < 6) {
         auto& r = e.ratchets[n(1)];
         r.drumMuted = n(2) != 0;
         if (r.drumMuted) {
             if (e.fillChannel == n(1)) e.fillChannel = -1;
             clearRatchet(r);
+        }
+    } else if (command == 47 && count == 2 && n(1) >= 0 && n(1) <= 255) {
+        const int mask = n(1);
+        for (int channel = 0; channel < 8; ++channel) {
+            e.ratchets[channel].setRandomArmed((mask & (1 << channel)) != 0);
         }
     } else if (command == 36 && count == 2) {
         e.swing = bounded(v(1), 0.f, .5f);
@@ -1747,6 +1770,8 @@ void* createControl() {
     for (auto& lane : e.stepNotes) std::fill(std::begin(lane), std::end(lane), -1);
     const char* channels[]{"bd", "sd", "cp", "tt", "cb", "hh", "bas", "syn"};
     e.list = sym("list");
+    e.bassControls = sym("dmach-bass-controls");
+    e.bassPitch = sym("dmach-bass-pitch");
     e.effects = sym("dmach-fx");
     e.tempoReceiver = sym("tempo");
     e.exportSettle = sym("dmach-export-settle");
@@ -1916,6 +1941,8 @@ Java_atrapos_dmach_playback_NativeSequencer_liveRatchet(
     JNIEnv*, jobject, jint channel, jint command, jint rate) {
     if (!lockPd || !unlockPd || channel < 0 || channel >= 8 || rate < 0 || rate >= 10) return;
     const auto gesture = static_cast<RatchetCommand>(command);
+    // Only the preset-aware command 47 changes persistent RND arms.
+    if (gesture == RatchetCommand::Reserved8 || gesture == RatchetCommand::Reserved9) return;
     std::list<RatchetHit> storage;
     if (gesture == RatchetCommand::VoiceTap) storage.emplace_back();
     lockPd();
@@ -1923,9 +1950,6 @@ Java_atrapos_dmach_playback_NativeSequencer_liveRatchet(
         auto& r = e->ratchets[channel];
         if (gesture == RatchetCommand::Rate) {
             updateRatchetBaseRate(*e, channel, rate);
-        } else if (gesture == RatchetCommand::RandomStart || gesture == RatchetCommand::RandomEnd) {
-            r.randomArmed = gesture == RatchetCommand::RandomStart;
-            if (!r.randomArmed) r.rootPressed = r.followingRoot = r.hasRoot = false;
         } else if (!e->playing || e->suspended || e->exporting || r.drumMuted) {
             clearRatchet(r);
             r.randomHeld = r.rootPressed = r.followingRoot = r.hasRoot = false;

@@ -268,6 +268,7 @@ class ControlRoutingTests {
             }.toPersistentList()
         )
 
+        pureData.changeSend(patch, changed, 2, FocusEffect.PLATEAU)
         pureData.changeEffects(changed)
 
         verify(player).sendList("dmach-performance", 0, 2, SharedLfo.REVERB_SEND, .37f)

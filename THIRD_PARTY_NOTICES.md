@@ -2,7 +2,7 @@
 
 DMach+ builds on [DMach](https://github.com/simonnorberg/dmach) by Simon Norberg and contributors. See the [project license](LICENSE). Individual components retain their own licenses, copyright notices and disclaimers.
 
-DMach+ modifies DMach's Android interface, sequencer, instruments, effects and audio engine. The modified project is distributed under the GNU GPL v3. This source snapshot was updated on 17 December 2026.
+DMach+ modifies DMach's Android interface, sequencer, instruments, effects and audio engine. The modified project is distributed under the GNU GPL v3. This source snapshot was updated on 21 December 2026.
 
 ## Pure Data patches
 
@@ -38,5 +38,7 @@ Pure Data's FFT implementation is based on Takuya Ooura's [FFT package](https://
 The [Gradle Wrapper](https://docs.gradle.org/current/userguide/gradle_wrapper.html) includes the launcher scripts and `gradle/wrapper/gradle-wrapper.jar`. The scripts retain their original copyright notices. Gradle is licensed under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0). A copy of that license is included in `pd53/archives/oboe.zip` as `LICENSE`.
 
 ## Other components
+
+Chakra Petch Medium is distributed under the [SIL Open Font License 1.1](app/src/main/assets/Chakra-Petch-OFL.txt).
 
 See the [app's bundled notices](app/src/main/assets) for Big Bottom, Plateau and Polylogue, and [license texts](app/src/main/assets/licenses) for Airwindows, ChowDSP and Pure Data.

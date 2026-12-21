@@ -3,6 +3,7 @@ package atrapos.dmach.machine.state
 import android.content.ContentResolver
 import android.net.Uri
 import atrapos.dmach.data.BassSynth
+import atrapos.dmach.data.DrumAxes
 import atrapos.dmach.data.InstrumentPreset
 import atrapos.dmach.data.LivePadAssignment
 import atrapos.dmach.data.Pan
@@ -15,10 +16,10 @@ import atrapos.dmach.data.Steps
 import atrapos.dmach.data.Swing
 import atrapos.dmach.data.Tempo
 import atrapos.dmach.data.defaultPatch
+import atrapos.dmach.data.drumAxes
 import atrapos.dmach.data.mutedSequence
 import atrapos.dmach.data.withChanges
 import atrapos.dmach.data.withPan
-import atrapos.dmach.data.withPosition
 import atrapos.dmach.data.withSelectedSetting
 import atrapos.dmach.db.PatchBank
 import atrapos.dmach.db.PatchRepository
@@ -26,6 +27,7 @@ import atrapos.dmach.db.PatchRepository.Companion.toEntity
 import atrapos.dmach.db.PatchRepository.Companion.toPatch
 import atrapos.dmach.db.TestPatchDao
 import atrapos.dmach.db.acceptPatch
+import atrapos.dmach.db.withPosition
 import atrapos.dmach.machine.ExportSession
 import atrapos.dmach.playback.AudioFocus
 import atrapos.dmach.playback.ExportQuality
@@ -36,6 +38,7 @@ import atrapos.dmach.playback.WaveExporter
 import atrapos.dmach.settings.BooleanSetting
 import atrapos.dmach.settings.Settings
 import atrapos.dmach.settings.SettingsRepository
+import atrapos.dmach.settings.ThemeChoice
 import com.google.common.truth.Truth.assertThat
 import java.io.File
 import kotlinx.collections.immutable.persistentSetOf
@@ -135,8 +138,192 @@ class MachineProcessorTests {
     }
 
     @Test
+    fun liveArmEditsPreserveOtherLanesAndSupportUndoAndRedo(): Unit = runBlocking {
+        val initial = repository.activePatchWithSource().first().first
+        val source = repository.draftRevision
+        val results = processActions(
+            DraftEdit(source, LiveArmAction(initial.presetKey, 0, LiveArm.RATCHET, true)),
+            DraftEdit(source, LiveArmAction(initial.presetKey, 7, LiveArm.RANDOM, true)),
+            RestoreEditAction(redo = false),
+            RestoreEditAction(redo = true)
+        )
+        val armed = (results[1] as PerformanceResult).performance
+        assertThat(armed.tracks[0]).isEqualTo(initial.performance.tracks[0].copy(ratchetArmed = true))
+        assertThat(armed.tracks[7]).isEqualTo(initial.performance.tracks[7].copy(randomArmed = true))
+        val ratchetOnly = (results[0] as PerformanceResult).performance
+        assertThat((results[2] as ChangePatchResult).performance).isEqualTo(ratchetOnly)
+        assertThat((results[3] as ChangePatchResult).performance).isEqualTo(armed)
+        assertThat(repository.unsavedPatch().performance).isEqualTo(armed)
+        assertThat(repository.selectIfClean(initial.title, initial.bank)).isEqualTo(initial.bank)
+        verify(pureData).changeRandomArms(armed)
+    }
+
+    @Test
+    fun undoGroupsControlDragsAndPreservesCurrentSelection(): Unit = runBlocking {
+        val initial = repository.activePatchWithSource().first().first
+        val source = repository.draftRevision
+        fun drag(value: Float) = DraftEdit(source, BassParameterAction(35, value), gesture = 34L)
+        val results = processActions(
+            drag(.25f),
+            drag(.75f),
+            SelectChannelAction(6),
+            RestoreEditAction(redo = false),
+            RestoreEditAction(redo = true)
+        )
+        assertThat((results[3] as ChangePatchResult).performance.bass).isEqualTo(initial.performance.bass)
+        assertThat((results[4] as ChangePatchResult).performance.bass.values[35]).isEqualTo(.75f)
+        assertThat(repository.unsavedPatch().selectedChannel).isEqualTo(6)
+        assertThat(machineProcessor.editStatus.value?.kind).isEqualTo(EditKind.CONTROL)
+    }
+
+    @Test
+    fun mixedAxisUndoRestoresTheWholeStepAndRedoRestoresTheFinalValues(): Unit = runBlocking {
+        val original = repository.activePatchWithSource().first().first
+        val expression = original.performance.expression.withVelocity(7, 0, 80).withNote(7, 0, 60)
+        val index = Patch.sequenceIndex(7, 0)
+        repository.acceptPatch(
+            original.copy(
+                sequence = original.sequence.set(index, Patch.sequenceMask(7)),
+                performance = original.performance.copy(expression = expression)
+            )
+        )
+        fun drag(action: DraftAction) = DraftEdit(repository.draftRevision, action, gesture = 34L)
+        val results = processActions(
+            drag(StepGainDragAction(7, 0, -10f, first = true)),
+            drag(StepNoteAction(7, 0, 1)),
+            drag(StepGainDragAction(7, 0, 5f, first = true)),
+            RestoreEditAction(redo = false),
+            RestoreEditAction(redo = true)
+        )
+        assertThat((results[3] as ChangePatchResult).performance.expression).isEqualTo(expression)
+        val redo = (results[4] as ChangePatchResult).performance.expression
+        assertThat(redo.velocity(7, 0)).isEqualTo(75)
+        assertThat(redo.note(7, 0)).isEqualTo(61)
+    }
+
+    @Test
+    fun undoIncludesCreationAndPasteButKeepsEarlierGestures(): Unit = runBlocking {
+        val mask = Patch.sequenceMask(7)
+        val initial = repository.activePatchWithSource().first().first.copy(
+            sequence = Patch.EMPTY_SEQUENCE.set(Patch.sequenceIndex(7, 0), mask)
+        )
+        repository.acceptPatch(initial)
+        val source = repository.draftRevision
+        val index = Patch.sequenceIndex(7, 1)
+        val paint = ChangeSequenceAction.Paint(1, initial.sequence.set(index, mask), index to mask)
+        val results = processActions(
+            DraftEdit(source, StepVelocityAction(7, 0, 42), gesture = 1L),
+            DraftEdit(source, paint, gesture = 2L),
+            DraftEdit(source, PasteStepAction(7, 1), gesture = 2L),
+            DraftEdit(source, StepNoteAction(7, 1, 1), gesture = 2L),
+            RestoreEditAction(redo = false),
+            RestoreEditAction(redo = true),
+            resultSize = 7
+        )
+        val undo = results.filterIsInstance<ChangePatchResult>().first()
+        assertThat(undo.sequence).isEqualTo(initial.sequence)
+        assertThat(undo.performance.expression).isEqualTo(initial.performance.expression.withVelocity(7, 0, 42))
+        val redo = results.last() as ChangePatchResult
+        assertThat(redo.sequence).isEqualTo(paint.sequence)
+        assertThat(redo.performance.expression.velocity(7, 1)).isEqualTo(42)
+    }
+
+    @Test
+    fun paintCrossesCellsButStepEditsKeepSeparateTargetsAndTouches() {
+        val history = EditHistory()
+        val original = defaultPatch().copy(sequence = Patch.EMPTY_SEQUENCE)
+        val first = original.copy(sequence = original.sequence.set(0, 1))
+        val both = first.copy(sequence = first.sequence.set(1, 1))
+        history.record(1, 3, ChangeSequenceAction.Paint(1, first.sequence, 0 to 1), original, first)
+        history.record(1, 3, ChangeSequenceAction.Paint(1, both.sequence, 1 to 1), first, both)
+        assertThat(history.restore(1, false, both)).isEqualTo(original)
+        fun gain(patch: Patch, step: Int, value: Int, touch: Long): Patch {
+            val expression = patch.performance.expression.withVelocity(0, step, value)
+            val next = patch.copy(performance = patch.performance.copy(expression = expression))
+            history.record(1, touch, StepVelocityAction(0, step, value), patch, next)
+            return next
+        }
+        val adjusted = gain(both, 0, 60, 4)
+        val neighbor = gain(adjusted, 1, 50, 4)
+        assertThat(history.restore(1, false, neighbor)).isEqualTo(adjusted)
+        val separate = gain(neighbor, 1, 40, 5)
+        assertThat(history.restore(1, false, separate)).isEqualTo(neighbor)
+        gain(separate, 1, 50, 5)
+        assertThat(history.status.value).isNull()
+    }
+
+    @Test
+    fun undoStepRestoresExpressionAndNewEditsDiscardRedo(): Unit = runBlocking {
+        val original = repository.activePatchWithSource().first().first
+        val step = ToggleLiveStepAction(original.presetKey, 0, 0)
+        val results = processActions(step, RestoreEditAction(false), ChangeTempoAction(Tempo(137)), resultSize = 4)
+        val undo = results[2] as ChangePatchResult
+        assertThat(undo.sequence).isEqualTo(original.sequence)
+        assertThat(undo.performance.expression).isEqualTo(original.performance.expression)
+        assertThat(machineProcessor.editStatus.value?.redo).isFalse()
+        assertThat(machineProcessor.editStatus.value?.kind).isEqualTo(EditKind.CONTROL)
+    }
+
+    @Test
+    fun deletingMiddlePageMovesAllLanesAndExpressionTogether(): Unit = runBlocking {
+        val original = repository.activePatchWithSource().first().first
+        val expression = original.performance.expression
+            .withVelocity(0, 32, 37)
+            .withBassNotes(32, listOf(36, 43))
+            .withSynthNotes(63, listOf(60, 64, 67))
+            .copy(drumSemitones = mapOf(32 to 5))
+        val sequence = Patch.EMPTY_SEQUENCE.set(0, 1).set(16, 7).set(32, 2).set(96, 4).set(160, 1).set(191, 2)
+        repository.acceptPatch(
+            original.copy(
+                steps = Steps(64),
+                sequence = sequence,
+                performance = original.performance.copy(expression = expression)
+            )
+        )
+        val result = processAction(DraftEdit(repository.draftRevision, DeletePageAction(1, Steps(64))))
+        val after = repository.unsavedPatch()
+        assertThat(after.steps).isEqualTo(Steps(48))
+        val expected = Patch.EMPTY_SEQUENCE.set(0, 1).set(16, 2).set(80, 4).set(144, 1).set(175, 2)
+        assertThat(after.sequence).isEqualTo(expected)
+        assertThat(after.performance.expression.velocity(0, 16)).isEqualTo(37)
+        assertThat(after.performance.expression.drumSemitone(0, 16)).isEqualTo(5)
+        assertThat(after.performance.expression.bassNotes(16)).containsExactly(36, 43)
+        assertThat(after.performance.expression.synthNotes(47)).containsExactly(60, 64, 67)
+        assertThat(after.performance.expression.synthNotes(63)).isEmpty()
+        val view = MachineStateReducer(ViewState(armedTarget = ArmedStep(6, 32)), result)
+        assertThat(view.armedTarget).isNull()
+        assertThat(view.sequence).isEqualTo(after.sequence)
+        assertThat(view.steps).isEqualTo(after.steps)
+        verify(pureData).changeSteps(after.steps)
+        verify(pureData).changeSequence(after.mutedSequence(), after.sequence)
+        verify(pureData).changeExpression(after.performance.expression)
+    }
+
+    @Test
+    fun deletionGuardsFirstAndUnavailablePagesAndClearsTheOnlyPage(): Unit = runBlocking {
+        val original = repository.activePatchWithSource().first().first.copy(
+            steps = Steps(20),
+            sequence = Patch.EMPTY_SEQUENCE.set(0, 2).set(18, 3).set(48, 4)
+        )
+        repository.acceptPatch(original)
+        machineProcessor(
+            flowOf(DeletePageAction(0, Steps(20)), DeletePageAction(2, Steps(20)), DeletePageAction(1, Steps(32)))
+        ).toList()
+        assertThat(repository.unsavedPatch()).isEqualTo(original)
+        processAction(DeletePageAction(1, Steps(20)))
+        assertThat(repository.unsavedPatch().sequence).isEqualTo(Patch.EMPTY_SEQUENCE.set(0, 2).set(48, 4))
+        processAction(DeletePageAction(0, Steps(16)))
+        val cleared = repository.unsavedPatch()
+        assertThat(cleared.steps).isEqualTo(Steps(16))
+        assertThat(cleared.sequence).isEqualTo(Patch.EMPTY_SEQUENCE.set(48, 4))
+        assertThat(cleared.performance.tracks).isEqualTo(original.performance.tracks)
+        assertThat(original.copy(steps = Steps(35)).deletePage(1).steps).isEqualTo(Steps(19))
+        assertThat(original.copy(steps = Steps(8)).deletePage(0).steps).isEqualTo(Steps(8))
+    }
+
+    @Test
     fun pagePastesFromOneSnapshotRetainNewerHitsAndSourceGain(): Unit = runBlocking {
-        val initial = repository.activePatch().first()
+        val initial = repository.activePatchWithSource().first().first
         val copied = Patch.EMPTY_SEQUENCE.set(0, 1)
         val expression = initial.performance.expression.withVelocity(0, 0, 37)
         repository.acceptPatch(
@@ -149,20 +336,31 @@ class MachineProcessorTests {
         val source = repository.draftRevision
         fun paste(page: Int) = DraftEdit(
             source,
-            ChangeSequenceAction.Paste(42, copied, expression, sourcePage = 0, destinationPage = page)
+            ChangeSequenceAction.Paste(copied, expression, sourcePage = 0, destinationPage = page)
         )
-        machineProcessor(flowOf(paste(1), paste(2))).toList()
+        val results = machineProcessor(flowOf(paste(1), paste(2))).toList()
+        val states = results.runningFold(ViewState(sequenceId = 41), MachineStateReducer)
+        assertThat(states.map { it.sequenceId }.distinct()).containsExactly(41, 42, 43).inOrder()
+        assertThat(states.first { it.sequenceId == 42 }.sequence[32]).isEqualTo(0)
+        assertThat(states.last().sequence[32]).isEqualTo(1)
 
         val after = repository.unsavedPatch()
         assertThat(after.sequence).isEqualTo(copied.set(1, 2).set(16, 1).set(32, 1))
         assertThat(after.performance.expression.velocity(0, 0)).isEqualTo(89)
         assertThat(after.performance.expression.velocity(0, 16)).isEqualTo(37)
         assertThat(after.performance.expression.velocity(0, 32)).isEqualTo(37)
+
+        val grid = states.last()
+        val tap = ChangeSequenceAction.Paint(grid.sequenceId, grid.sequence.set(32, 0), 32 to 1)
+        val painted = machineProcessor(flowOf(DraftEdit(source, tap))).toList().fold(grid, MachineStateReducer)
+        assertThat(painted.sequenceId).isEqualTo(grid.sequenceId)
+        assertThat(painted.sequence[32]).isEqualTo(0)
+        assertThat(repository.unsavedPatch().sequence).isEqualTo(painted.sequence)
     }
 
     @Test
     fun sameNameReloadRejectsQueuedEditsAndLateCommits(): Unit = runBlocking {
-        val original = repository.activePatch().first()
+        val original = repository.activePatchWithSource().first().first
         val source = repository.draftRevision
         val changed = original.sequence.set(0, original.sequence[0] xor 1)
         val queued = DraftEdit(source, ChangeSequenceAction.Paint(42, changed, 0 to 1))
@@ -178,8 +376,17 @@ class MachineProcessorTests {
             ChangePanAction(Pan(.25f), 1),
             TrackVolumeAction(2, .8f),
             RatchetRateAction(original.presetKey, 3, 4),
+            ChannelTapAction(3, 1000),
+            ChannelTapAction(3, 1100),
+            AssignLivePadAction(original.presetKey, 0, 0, true, 4, LivePadAssignment(1, 2), null),
+            LiveArmAction(original.presetKey, 3, LiveArm.RATCHET, true),
+            LiveArmAction(original.presetKey, 7, LiveArm.RANDOM, true),
             BassParameterAction(25, .75f),
             BassGainAction(.3f),
+            DrumParameterAction(0, 7, .33f),
+            MoveDrumPadAction(1, DrumAxes(0, 9), Position(.1f, .8f)),
+            VoiceSoundAction(0, randomize = true),
+            SynthParameterAction(3, .25f),
             ChangePatchAction.Reset(scope),
             ChangePatchAction.Randomize(scope)
         ).map { DraftEdit(source, it) }
@@ -338,6 +545,7 @@ class MachineProcessorTests {
         fun edits(key: PresetKey) = flowOf(
             ToggleLiveStepAction(key, 0, 0),
             RatchetRateAction(key, 0, 3),
+            LiveArmAction(key, 0, LiveArm.RANDOM, true),
             AssignLivePadAction(key, 0, 0, true, 4, previous, null),
             DrumHitAction(0, key, DrumHitGesture.RELEASE)
         )
@@ -352,6 +560,7 @@ class MachineProcessorTests {
             assertThat(updated.sequence[Patch.sequenceIndex(0, step)]).isEqualTo(Patch.sequenceMask(0))
         }
         assertThat(updated.performance.tracks[0].ratchetRate).isEqualTo(3)
+        assertThat(updated.performance.tracks[0].randomArmed).isTrue()
         assertThat(updated.performance.tracks[0].livePads[0]).isEqualTo(LivePadAssignment(4, 2))
     }
 
@@ -381,6 +590,16 @@ class MachineProcessorTests {
     }
 
     @Test
+    fun polyphonyRetriesWithoutAnotherSettingsEmission(): Unit = runBlocking {
+        val four = Settings(fourNoteSynth = true)
+        whenever(settingsRepository.settings).thenReturn(flowOf(four))
+        doThrow(IllegalStateException("Pd")).doNothing().whenever(pureData).synthPolyphony(true)
+        assertThat(machineProcessor(flowOf(SettingsAction)).toList()).containsExactly(SettingsResult(four))
+        verify(pureData, times(2)).synthPolyphony(true)
+        assertThat(machineProcessor.settingsFailed.value).isFalse()
+    }
+
+    @Test
     fun unrelatedSettingsLeavePolyphonyUnchanged(): Unit = runBlocking {
         val initial = Settings(fourNoteSynth = false)
         val browser = initial.copy(presetBankFilter = "Factory")
@@ -402,7 +621,7 @@ class MachineProcessorTests {
 
     @Test
     fun selectionAndPositionBurstsEditTheirIntendedChannels(): Unit = runBlocking {
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
         val snare = Position(.21f, .31f)
         val clap = Position(.41f, .51f)
 
@@ -410,10 +629,12 @@ class MachineProcessorTests {
             flowOf(
                 SelectChannelAction(1),
                 SelectSettingAction(1),
-                ChangePositionAction(snare),
+                DrumParameterAction(1, 7, snare.x),
+                DrumParameterAction(1, 1, snare.y),
                 SelectChannelAction(2),
                 SelectSettingAction(1),
-                ChangePositionAction(clap)
+                DrumParameterAction(2, 4, clap.x),
+                DrumParameterAction(2, 5, clap.y)
             )
         ).toList()
 
@@ -425,15 +646,17 @@ class MachineProcessorTests {
             SelectChannelResult::class,
             SelectSettingResult::class,
             VoiceSettingsResult::class,
+            VoiceSettingsResult::class,
             SelectChannelResult::class,
             SelectSettingResult::class,
+            VoiceSettingsResult::class,
             VoiceSettingsResult::class
         ).inOrder()
     }
 
     @Test
     fun packedTriggerChangesResetRemovedStepsAndKeepSuppliedExpression(): Unit = runBlocking {
-        val initial = repository.activePatch().first()
+        val initial = repository.activePatchWithSource().first().first
         val before = initial.copy(
             steps = Steps(64),
             sequence = initial.sequence.set(0, 3).set(2 * Patch.STEPS + 63, 2),
@@ -449,7 +672,7 @@ class MachineProcessorTests {
         machineProcessor(
             flowOf(
                 ChangeSequenceAction.Paint(123, before.sequence.set(0, 2), 0 to 1),
-                ChangeSequenceAction.Paste(124, before.sequence.set(2 * Patch.STEPS + 63, 1), expression, 3, 3)
+                ChangeSequenceAction.Paste(before.sequence.set(2 * Patch.STEPS + 63, 1), expression, 3, 3)
             )
         ).toList()
 
@@ -487,12 +710,10 @@ class MachineProcessorTests {
             mutedChannels = testDao.patch.mutedChannels,
             selectedChannel = testDao.patch.selectedChannel,
             selectedSetting = 0,
-            settingId = testUid,
             settingsSize = 6,
             hText = "Pitch",
             vText = "Gain",
             position = Position(0.49f, .45f),
-            panId = testUid,
             pan = Pan(0.5f),
             tempo = testDao.patch.tempo,
             swing = testDao.patch.swing,
@@ -520,6 +741,30 @@ class MachineProcessorTests {
     }
 
     @Test
+    fun rejectedInstrumentRetriesOnlyItsVoiceWithoutReimporting(): Unit = runBlocking {
+        withTimeout(5000L) {
+            val loaded = CompletableDeferred<Unit>()
+            val results = async {
+                machineProcessor(flowOf(LoadAction)).onEach {
+                    if (it is LoadResult) loaded.complete(Unit)
+                }.take(2).toList()
+            }
+            loaded.await()
+            val source = repository.draftRevision
+            clearInvocations(pureData)
+            doThrow(IllegalStateException("Pd")).doNothing().whenever(pureData).sendSynthSound(any())
+            val patch = repository.unsavedPatch()
+            val synth = patch.performance.synth.withValue(0, .25f)
+            val sound = patch.copy(performance = patch.performance.copy(synth = synth))
+            repository.recallInstrument(InstrumentPreset.capture(sound, "Lead", InstrumentPreset.RETRO))
+            assertThat(results.await().last()).isInstanceOf(ChangePatchResult::class.java)
+            assertThat(repository.draftRevision).isEqualTo(source + 1)
+            verify(pureData, times(2)).sendSynthSound(synth.values)
+            verify(pureData, never()).changePerformance(any())
+        }
+    }
+
+    @Test
     fun instrumentRecallUpdatesAudioWithoutResettingTheOtherSynthOrPattern(): Unit = runBlocking {
         withTimeout(5000L) {
             val loaded = CompletableDeferred<Unit>()
@@ -536,7 +781,7 @@ class MachineProcessorTests {
             repository.recallInstrument(InstrumentPreset.capture(source, "New lead", InstrumentPreset.RETRO))
             assertThat(results.await().last()).isInstanceOf(ChangePatchResult::class.java)
             val recalled = repository.unsavedPatch()
-            verify(pureData).changeSynthParameter(33, .2f)
+            verify(pureData).sendSynthSound(recalled.performance.synth.values)
             verify(pureData).recallLfos(recalled.performance.lfos)
             verify(pureData, never()).changeBassParameter(any(), any())
             verify(pureData, never()).changePerformance(any())
@@ -553,16 +798,17 @@ class MachineProcessorTests {
 
     @Test
     fun resume(): Unit = runBlocking {
-        processAction(LoadAction)
+        val loaded = MachineStateReducer(ViewState(), processAction(LoadAction))
+        clearInvocations(playbackController)
 
         val actual = processAction(ResumeAction)
         val expected = ResumeResult(
-            settingId = testUid,
             position = Position(0.49f, .45f),
-            panId = testUid,
             pan = Pan(0.5f)
         )
         assertThat(actual).isEqualTo(expected)
+        assertThat(MachineStateReducer(loaded, actual)).isEqualTo(loaded)
+        verify(playbackController).resumeAudio()
     }
 
     @Test
@@ -606,6 +852,21 @@ class MachineProcessorTests {
         ).inOrder()
         assertThat(starts).isEqualTo(2)
         assertThat(machineProcessor.focusFailed.value).isFalse()
+    }
+
+    @Test
+    fun rejectedStopKeepsTheNextTapAStop(): Unit = runBlocking {
+        whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
+        processAction(PlaybackAction)
+        processAction(PlayPauseAction)
+        clearInvocations(playbackController)
+        val rejected = PlaybackController.StopRejected(IllegalStateException("Pd"))
+        doThrow(rejected).doAnswer { Unit }.whenever(playbackController).stopPlayback()
+        assertThat(machineProcessor(flowOf(PlayPauseAction)).toList())
+            .containsExactly(PlaybackResult(true), ErrorResult(rejected)).inOrder()
+        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false))
+        verify(playbackController, times(2)).stopPlayback()
+        verify(playbackController, never()).startPlayback()
     }
 
     @Test
@@ -792,7 +1053,7 @@ class MachineProcessorTests {
 
     @Test
     fun firstBassTouchResumesAudioBeforeSendingItsNotes(): Unit = runBlocking {
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
         val positions = listOf(Position(.3f, .5f))
         machineProcessor(flowOf(BassTouchesAction(positions))).toList()
         val order = inOrder(audioFocus, pureData)
@@ -805,7 +1066,7 @@ class MachineProcessorTests {
 
     @Test
     fun delayedBassGrantUsesOnlyStillHeldInputFromTheSameRequest(): Unit = runBlocking {
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
         val request = AudioFocus.DelayedTouch()
         whenever(audioFocus.requestTouchFocus()).thenReturn(AudioFocus.TouchFocus(false, request))
         val positions = listOf(Position(.3f, .5f))
@@ -835,6 +1096,33 @@ class MachineProcessorTests {
         machineProcessor(flowOf(PlaybackAction)).toList()
         verify(pureData, never()).bassTouches(positions)
         verify(pureData, times(1)).bassTouches(stillHeld)
+    }
+
+    @Test
+    fun liveRecordingSkipsPartialReleasesAndKeepsTheOtherControlSounding(): Unit = runBlocking {
+        repository.activePatchWithSource().first()
+        val chord = listOf(60, 64)
+        val attack = listOf(60, 67)
+        val heldPad = listOf(72)
+        val sounding = attack + heldPad
+        whenever(pureData.recordLiveNotes(7, attack, sounding, false)).doReturn(emptyList())
+        machineProcessor(
+            flowOf(
+                LiveNotesAction(7, chord, attack = true),
+                LiveNotesAction(7, listOf(60), recording = true),
+                LiveNotesAction(7, attack, recording = true, attack = true, soundingNotes = sounding),
+                LiveNotesAction(7, emptyList(), recording = true, soundingNotes = heldPad),
+                LiveNotesAction(7, emptyList())
+            )
+        ).toList()
+
+        val commands = inOrder(pureData)
+        commands.verify(pureData).synthNotes(chord, false)
+        commands.verify(pureData).synthNotes(listOf(60), false)
+        commands.verify(pureData).recordLiveNotes(7, attack, sounding, false)
+        commands.verify(pureData).synthNotes(heldPad, false)
+        commands.verify(pureData).synthNotes(emptyList(), false)
+        verify(pureData, times(1)).recordLiveNotes(eq(7), anyList(), anyList(), any())
     }
 
     @Test
@@ -938,9 +1226,8 @@ class MachineProcessorTests {
     }
 
     @Test
-    fun recordingIsOffByDefaultAndKeyboardDoesNotOverwriteSelectedStep() = runBlocking {
+    fun recordingIsOffByDefaultAndKeyboardDoesNotOverwriteSteps() = runBlocking {
         processAction(LoadAction)
-        processAction(SelectStepAction(7, 0))
         val before = repository.unsavedPatch()
         processAction(SynthNotesAction(listOf(60), held = false))
         val after = repository.unsavedPatch()
@@ -951,12 +1238,80 @@ class MachineProcessorTests {
     }
 
     @Test
-    fun keyboardTargetSurvivesSelectionAndReturnsAfterStopUntilReload() = runBlocking {
+    fun keyboardEditsTheSelectedStepDuringPlaybackAndKeepsItAfterErase() = runBlocking<Unit> {
+        processAction(LoadAction)
+        processAction(PlayPauseAction)
+        val target = ArmedStep(7, 5)
+        val state = MachineStateReducer(ViewState(), processAction(ArmStepAction(7, 5)))
+        suspend fun enter(vararg notes: Int) =
+            machineProcessor(flowOf(KeyboardStepAction(target, notes.toList()))).toList()
+
+        val index = Patch.sequenceIndex(7, 5)
+        val mask = Patch.sequenceMask(7)
+        val siblings = repository.unsavedPatch().sequence[index] and mask.inv()
+        enter(60, 64, 60)
+        val chord = repository.unsavedPatch()
+        assertThat(chord.sequence[index]).isEqualTo(siblings or mask)
+        assertThat(chord.performance.expression.synthNotes(5)).containsExactly(60, 64).inOrder()
+        assertThat(enter(60, 64)).isEmpty()
+        processAction(StepVelocityAction(7, 5, 0))
+        assertThat(enter(67).single()).isInstanceOf(PerformanceResult::class.java)
+        assertThat(repository.unsavedPatch().performance.expression.velocity(7, 5)).isEqualTo(0)
+        enter()
+        val erased = repository.unsavedPatch()
+        assertThat(erased.sequence[index]).isEqualTo(siblings)
+        assertThat(erased.performance.expression.synthNotes(5)).isEmpty()
+        assertThat(enter()).isEmpty()
+        enter(72)
+        assertThat(repository.unsavedPatch().performance.expression.synthNotes(5)).containsExactly(72)
+        assertThat(MachineStateReducer(state, processAction(DisarmStepAction)).armedTarget).isNull()
+        assertThat(enter(80)).isEmpty()
+        verify(pureData, never()).recordLiveNotes(eq(7), anyList(), anyList(), any())
+    }
+
+    @Test
+    fun chordTapsUseTheLatestDraftAndRespectPolyAndBassAllocation() = runBlocking<Unit> {
+        processAction(LoadAction)
+        whenever(settingsRepository.settings).thenReturn(flowOf(Settings(fourNoteSynth = true)))
+        processAction(SettingsAction)
+        val poly = ArmedStep(7, 3)
+        val bass = ArmedStep(6, 3)
+        fun tap(note: Int) = KeyboardStepAction(poly, listOf(note), chord = true)
+        machineProcessor(
+            flowOf(
+                ArmStepAction(7, 3),
+                KeyboardStepAction(poly, listOf(60, 64, 67, 69)),
+                tap(72), tap(64), tap(72),
+                ArmStepAction(6, 3),
+                tap(60),
+                BassParameterAction(48, 1f),
+                BassParameterAction(49, .375f),
+                KeyboardStepAction(bass, listOf(36, 40, 43))
+            )
+        ).toList()
+        val expression = repository.unsavedPatch().performance.expression
+        assertThat(expression.synthNotes(3)).containsExactly(60, 67, 69, 72).inOrder()
+        assertThat(expression.bassNotes(3)).containsExactly(40, 43).inOrder()
+        processAction(BassParameterAction(48, 0f))
+        machineProcessor(flowOf(KeyboardStepAction(bass, listOf(40, 45)))).toList()
+        assertThat(repository.unsavedPatch().performance.expression.bassNotes(3)).containsExactly(45)
+        machineProcessor(flowOf(KeyboardStepAction(bass, listOf(45), chord = true))).toList()
+        assertThat(repository.unsavedPatch().performance.expression.bassNotes(3)).isEmpty()
+    }
+
+    @Test
+    fun keyboardTargetSurvivesPaintingAndReturnsAfterStopUntilReload() = runBlocking {
         var state = MachineStateReducer(ViewState(), processAction(LoadAction))
         for (channel in 6..7) {
             state = MachineStateReducer(state, processAction(ArmStepAction(channel, 5)))
-            state = MachineStateReducer(state, processAction(SelectStepAction(channel, 6)))
-            assertThat(state.selectedStep).isEqualTo(6)
+            val index = Patch.sequenceIndex(channel, 6)
+            val mask = Patch.sequenceMask(channel)
+            val sequence = state.sequence.set(index, state.sequence[index] or mask)
+            val paint = ChangeSequenceAction.Paint(state.sequenceId, sequence, index to mask)
+            val results = machineProcessor(flowOf(paint)).toList()
+            assertThat(results).hasSize(2)
+            state = results.fold(state, MachineStateReducer)
+            assertThat(state.sequence[index] and mask).isEqualTo(mask)
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(channel, 5))
             state = MachineStateReducer(state, processAction(ArmStepAction(0, 3)))
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(channel, 5))
@@ -1032,14 +1387,17 @@ class MachineProcessorTests {
     }
 
     @Test
-    fun longHeldRetroStepReceivesChordsDespiteOrdinarySelection() = runBlocking<Unit> {
+    fun longHeldRetroStepReceivesChordsAfterPaintingElsewhere() = runBlocking<Unit> {
         processAction(LoadAction)
         repository.updatePatch {
             val index = Patch.sequenceIndex(7, 5)
             it.copy(sequence = it.sequence.set(index, it.sequence[index] or Patch.sequenceMask(7)))
         }
         processAction(ArmStepAction(7, 5))
-        processAction(SelectStepAction(7, 2))
+        val index = Patch.sequenceIndex(7, 2)
+        val mask = Patch.sequenceMask(7)
+        val sequence = repository.unsavedPatch().sequence
+        processActions(ChangeSequenceAction.Paint(0, sequence.set(index, sequence[index] or mask), index to mask))
 
         val before = repository.unsavedPatch()
         processAction(SynthNotesAction(listOf(48, 52, 55), held = false))
@@ -1080,7 +1438,6 @@ class MachineProcessorTests {
     fun recordingEnablesEngineStepAndPersistsChordThenOverdubAddsNotes() = runBlocking<Unit> {
         processAction(LoadAction)
         repository.updatePatch { it.copy(sequence = Patch.EMPTY_SEQUENCE) }
-        processAction(SelectStepAction(7, 0))
         whenever(pureData.recordLiveNotes(7, listOf(48, 52), listOf(48, 52), false)).doReturn(listOf(5, 48, 52))
         processActions(LiveNotesAction(7, listOf(48, 52), recording = true, attack = true), resultSize = 2)
         val recorded = repository.unsavedPatch()
@@ -1177,7 +1534,7 @@ class MachineProcessorTests {
         assertThat(results.filterIsInstance<PerformanceResult>()).isNotEmpty()
         assertThat(repository.unsavedPatch().performance.expression.bassNotes(3)).containsExactly(48, 52)
         verify(pureData, times(0)).recordLiveNotes(eq(6), anyList(), anyList(), any())
-        processActions(BassTouchesAction(listOf(positions[0])), SelectStepAction(6, 4), resultSize = 1)
+        machineProcessor(flowOf(BassTouchesAction(listOf(positions[0])))).toList()
         assertThat(repository.unsavedPatch().performance.expression.bassNotes(3)).containsExactly(48, 52)
     }
 
@@ -1204,6 +1561,17 @@ class MachineProcessorTests {
         assertThat(after.performance.expression).isEqualTo(before.performance.expression)
         verify(pureData).recordLiveNotes(7, listOf(60), listOf(60), false)
         verify(pureData, never()).synthNotes(listOf(60), false)
+    }
+
+    @Test
+    fun themeChangesUseTheSettingsPathAndKeepTheDraft(): Unit = runBlocking {
+        val before = repository.activePatchWithSource().first().first
+        assertThat(ViewState().settings.theme).isEqualTo(ThemeChoice.STARLIGHT)
+        for (theme in listOf(ThemeChoice.HILLTOP, ThemeChoice.SHORE, ThemeChoice.STARLIGHT)) {
+            processAction(ChangeThemeAction(theme))
+            verify(settingsRepository).updateTheme(theme)
+        }
+        assertThat(repository.unsavedPatch()).isEqualTo(before)
     }
 
     @Test
@@ -1346,7 +1714,7 @@ class MachineProcessorTests {
 
     @Test
     fun saveSurvivesDialogReplacementWithOneWriterAndOneResult(): Unit = runBlocking {
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
         val resolver = mock(ContentResolver::class.java)
         val uri = mock(Uri::class.java)
         val bytes = java.io.ByteArrayOutputStream()
@@ -1519,7 +1887,7 @@ class MachineProcessorTests {
         val muted = repository.unsavedPatch()
         assertThat(muted.sequence).isEqualTo(original.sequence)
         assertThat(muted.channels).isEqualTo(original.channels)
-        verify(pureData).changeSequence(muted.mutedSequence(), muted.sequence)
+        verify(pureData).changeMutedLane(muted, 6)
         for (channel in 0 until Patch.CHANNELS) {
             for (step in 0 until Patch.STEPS) {
                 val slot = Patch.sequenceIndex(channel, step)
@@ -1551,11 +1919,9 @@ class MachineProcessorTests {
         val expected = SelectChannelResult(
             selectedChannel = selectedChannel,
             selectedSetting = 0,
-            settingId = testUid,
             settingsSize = 5,
             hText = "Pitch",
             vText = "Gain",
-            panId = testUid,
             pan = Pan(0.5f),
             position = Position(.55f, .3f)
         )
@@ -1576,10 +1942,9 @@ class MachineProcessorTests {
         assertThat(state.showFocus).isTrue()
         assertThat(state.selectedChannel).isEqualTo(6)
 
-        processAction(SelectSettingAction(1))
-        val position = Position(.25f, .75f)
+        val position = testDao.patch.channels[6].setting.position.copy(y = .75f)
         val pan = Pan(.2f)
-        processAction(ChangePositionAction(position))
+        processAction(BassGainAction(position.y))
         processAction(ChangePanAction(pan))
         val editedPatch = repository.unsavedPatch()
 
@@ -1592,7 +1957,7 @@ class MachineProcessorTests {
 
         state = MachineStateReducer(state, processAction(FocusAction(true)))
         assertThat(state.showFocus).isTrue()
-        assertThat(state.selectedSetting).isEqualTo(1)
+        assertThat(state.selectedSetting).isEqualTo(0)
         assertThat(state.position).isEqualTo(position)
         assertThat(state.pan).isEqualTo(pan)
         assertThat(repository.unsavedPatch()).isEqualTo(editedPatch)
@@ -1622,7 +1987,6 @@ class MachineProcessorTests {
         val actual = processAction(SelectSettingAction(selectedSetting))
         val expected = SelectSettingResult(
             selectedSetting = selectedSetting,
-            settingId = testUid,
             hText = "Low-pass",
             vText = "Texture",
             position = Position(.6f, .8f)
@@ -1634,36 +1998,128 @@ class MachineProcessorTests {
     }
 
     @Test
-    fun changePosition() = runBlocking {
+    fun voiceMenuKeepsOtherSoundsAndPatternStateIntact() = runBlocking {
         processAction(LoadAction)
-        val position = Position(.13f, .37f)
+        for (voice in 0..7) {
+            processAction(SelectChannelAction(voice))
+            val old = repository.unsavedPatch()
+            for (randomize in listOf(true, false)) {
+                machineProcessor(flowOf(VoiceSoundAction(voice, randomize))).toList()
+                val changed = repository.unsavedPatch()
+                val restored = changed.copy(
+                    channels = changed.channels.set(voice, changed.channel.copy(settings = old.channel.settings)),
+                    performance = when (voice) {
+                        6 -> changed.performance.copy(bass = old.performance.bass)
+                        7 -> changed.performance.copy(synth = old.performance.synth)
+                        else -> changed.performance
+                    }
+                )
+                assertThat(restored).isEqualTo(old)
+                if (randomize) assertThat(changed).isNotEqualTo(old)
+                if (voice == 7) {
+                    assertThat(changed.performance.synth.values[48]).isEqualTo(old.performance.synth.values[48])
+                }
+            }
+        }
+        val stale = machineProcessor(flowOf(VoiceSoundAction(3, randomize = true))).toList()
+        assertThat(stale).isEmpty()
+    }
 
-        val actual = processAction(ChangePositionAction(position))
-        val expected = VoiceSettingsResult(testDao.patch.withPosition(position).channels)
-        assertThat(actual).isEqualTo(expected)
+    @Test
+    fun drumPadSwapsWithoutChangingSoundAndEditsAcrossStoredPages() = runBlocking {
+        processAction(LoadAction)
+        processAction(SelectChannelAction(0))
+        val before = repository.unsavedPatch()
+        val settings = before.channel.settings
+        assertThat(before.performance.tracks[0].drumAxes(settings)).isEqualTo(DrumAxes(0, 7))
+        val swapped = DrumAxes(7, 0)
+        processAction(AssignDrumPadAction(0, swapped))
+        assertThat(repository.unsavedPatch().channels).isEqualTo(before.channels)
+        val first = processAction(MoveDrumPadAction(0, swapped, Position(.31f, .52f))) as VoiceSettingsResult
+        assertThat(first.settings[0][0]).isEqualTo(settings[0].copy(x = .52f, y = .31f))
+        val pair = DrumAxes(6, 7)
+        processAction(AssignDrumPadAction(0, pair))
+        val moved = processAction(MoveDrumPadAction(0, pair, Position(.76f, .42f))) as VoiceSettingsResult
+        val expected = settings.toMutableList()
+        expected[0] = settings[0].copy(x = .52f, y = .42f)
+        expected[3] = settings[3].copy(x = .76f)
+        assertThat(moved.settings[0]).isEqualTo(expected)
+        val stale = MoveDrumPadAction(0, swapped, Position(.8f, .8f))
+        assertThat(machineProcessor(flowOf(stale)).toList()).isEmpty()
+        val after = repository.unsavedPatch()
+        assertThat(after.channel.settings).isEqualTo(expected)
+        assertThat(after.sequence).isEqualTo(before.sequence)
+        assertThat(after.channels.drop(1)).isEqualTo(before.channels.drop(1))
+    }
 
-        val expectedPatch = testDao.patch.withPosition(position)
+    @Test
+    fun quickEditsPreserveFocusAndUpdateOnlyTheRequestedAxis() = runBlocking {
+        processAction(LoadAction)
+        processAction(SelectChannelAction(0))
+        val before = repository.unsavedPatch()
+        val pad = before.channels[0].settings.indexOfFirst { it.hIndex == 6 }
+        val original = before.channels[0].settings[pad]
+        val edited = processAction(DrumParameterAction(0, 6, .22f)) as VoiceSettingsResult
+        val decay = edited.settings[0][pad]
+        assertThat(decay).isEqualTo(original.copy(x = .22f))
+        verify(pureData).changeSetting("bd", decay, original.position)
+        val noise = processAction(DrumParameterAction(0, 4, .44f)) as VoiceSettingsResult
+        assertThat(noise.settings[0][pad]).isEqualTo(decay.copy(y = .44f))
+        val draft = repository.unsavedPatch()
+        assertThat(draft.selectedChannel).isEqualTo(before.selectedChannel)
+        assertThat(draft.channel.selectedSetting).isEqualTo(before.channel.selectedSetting)
+        assertThat(draft.channels.drop(1)).isEqualTo(before.channels.drop(1))
+        assertThat(draft.performance).isEqualTo(before.performance)
+        assertThat(draft.sequence).isEqualTo(before.sequence)
+    }
+
+    @Test
+    fun bassOutputGainDoesNotTouchTheOscillatorsOrTheMixer() = runBlocking {
+        processAction(LoadAction)
+        processAction(SelectChannelAction(6))
+        val before = repository.unsavedPatch()
+        val result = processAction(BassGainAction(.234f)) as VoiceSettingsResult
+        val gain = result.settings[6].first { it.vIndex == 9 }
+        assertThat(gain.y).isEqualTo(.234f)
+        assertThat(repository.unsavedPatch().performance).isEqualTo(before.performance)
+    }
+
+    @Test
+    fun drumPadDragUpdatesBothAxesAndUndoesAsOneGesture() = runBlocking {
+        processAction(LoadAction)
+        val before = repository.unsavedPatch()
+        val source = repository.draftRevision
+        fun drag(position: Position) = DraftEdit(source, MoveDrumPadAction(1, DrumAxes(0, 9), position), gesture = 9L)
+        val first = Position(.13f, .37f)
+        val position = Position(.29f, .61f)
+        val results = processActions(drag(first), drag(position))
+        val expectedPatch = before.withPosition(position)
+        assertThat(results.last()).isEqualTo(VoiceSettingsResult(expectedPatch.channels))
         verify(pureData, times(1)).changeSetting(
             expectedPatch.channel.name,
             expectedPatch.channel.setting,
-            testDao.patch.channel.setting.position
+            first
         )
+        assertThat(repository.unsavedPatch()).isEqualTo(expectedPatch)
+        processAction(RestoreEditAction(redo = false))
+        assertThat(repository.unsavedPatch()).isEqualTo(before)
+        processAction(RestoreEditAction(redo = true))
         assertThat(repository.unsavedPatch()).isEqualTo(expectedPatch)
     }
 
     @Test
-    fun bassSelectionAndPadEditLeaveTheOtherInstrumentsUnchanged() = runBlocking {
+    fun bassSelectionAndGainEditLeaveTheOtherInstrumentsUnchanged() = runBlocking {
         processAction(LoadAction)
         val selected = processAction(SelectChannelAction(6)) as SelectChannelResult
         assertThat(selected.hText).isEqualTo("Pitch")
         assertThat(selected.vText).isEqualTo("Gain")
         assertThat(selected.settingsSize).isEqualTo(6)
 
-        processAction(ChangePositionAction(Position(.2f, .7f)))
+        processAction(BassGainAction(.7f))
 
         val draft = repository.unsavedPatch()
         assertThat(draft.channels.take(6)).isEqualTo(testDao.patch.channels.take(6))
-        assertThat(draft.channels[6].setting.position).isEqualTo(Position(.2f, .7f))
+        assertThat(draft.channels[6].setting).isEqualTo(testDao.patch.channels[6].setting.copy(y = .7f))
         verify(pureData).changeSetting("bas", draft.channels[6].setting, testDao.patch.channels[6].setting.position)
     }
 
@@ -1671,8 +2127,10 @@ class MachineProcessorTests {
     fun waveformEditsDoNotChangeLegacyGateMetadata() = runBlocking {
         processAction(LoadAction)
         processAction(SelectChannelAction(6))
-        processAction(SelectSettingAction(3))
-        processAction(ChangePositionAction(Position(.32f, .15f)))
+        processAction(BassParameterAction(4, .3f))
+        processAction(BassParameterAction(8, .1f))
+        verify(pureData).changeBassParameter(4, .3f)
+        verify(pureData).changeBassParameter(8, .1f)
 
         val result = processAction(SelectSettingAction(1)) as SelectSettingResult
         val state = MachineStateReducer(ViewState(), result)
@@ -1694,7 +2152,7 @@ class MachineProcessorTests {
         val muted = repository.unsavedPatch()
         assertThat(muted.sequence).isEqualTo(before.sequence)
         assertThat(muted.mutedSequence().drop(128).all { it == 0 }).isTrue()
-        verify(pureData).changeSequence(muted.mutedSequence(), muted.sequence)
+        verify(pureData).changeMutedLane(muted, 6)
 
         processAction(ChannelTapAction(6, 1500))
         assertThat(repository.unsavedPatch()).isEqualTo(before)
@@ -1738,6 +2196,25 @@ class MachineProcessorTests {
     }
 
     @Test
+    fun tempoNotificationsFollowGestureCompletionUndoAndRedo(): Unit = runBlocking {
+        val (patch, source) = repository.activePatchWithSource().first()
+        val tempo = Tempo(137)
+        processActions(
+            DraftEdit(source, ChangeTempoAction(Tempo(131)), 42L),
+            DraftEdit(source, ChangeTempoAction(tempo), 42L),
+            DraftEdit(source, FinishTempoAction),
+            RestoreEditAction(redo = false),
+            RestoreEditAction(redo = true),
+            resultSize = 4
+        )
+        verify(playbackController, never()).updateInfo(patch.title, Tempo(131))
+        val order = inOrder(playbackController)
+        order.verify(playbackController).updateInfo(patch.title, tempo)
+        order.verify(playbackController).updateInfo(patch.title, patch.tempo)
+        order.verify(playbackController).updateInfo(patch.title, tempo)
+    }
+
+    @Test
     fun changeTempo() = runBlocking {
         processAction(LoadAction)
         val tempo = Tempo(1337)
@@ -1748,6 +2225,7 @@ class MachineProcessorTests {
 
         val expectedPatch = testDao.patch.copy(tempo = tempo)
         verify(pureData, times(1)).changeTempoAndEffects(expectedPatch)
+        verify(playbackController).updateInfo(expectedPatch.title, tempo)
         assertThat(repository.unsavedPatch()).isEqualTo(expectedPatch)
     }
 
@@ -1844,9 +2322,7 @@ class MachineProcessorTests {
             performance = testDao.patch.performance,
             sequenceId = testUid,
             sequence = Patch.EMPTY_SEQUENCE,
-            panId = testUid,
             pan = testDao.patch.channel.pan,
-            settingId = testUid,
             position = testDao.patch.channel.setting.position
         )
         assertThat(actual).isEqualTo(expected)
@@ -1859,7 +2335,7 @@ class MachineProcessorTests {
         processAction(LoadAction)
 
         val position = Position(.13f, .37f)
-        processAction(ChangePositionAction(position))
+        processAction(MoveDrumPadAction(1, DrumAxes(0, 9), position))
         assertThat(repository.unsavedPatch()).isEqualTo(testDao.patch.withPosition(position))
 
         val actual = processAction(ChangePatchAction.Reset(Settings(soundEnabled = true)))
@@ -1869,13 +2345,38 @@ class MachineProcessorTests {
             performance = testDao.patch.performance,
             sequenceId = testUid,
             sequence = testDao.patch.sequence,
-            panId = testUid,
             pan = testDao.patch.channel.pan,
-            settingId = testUid,
             position = testDao.patch.channel.setting.position
         )
         assertThat(actual).isEqualTo(expected)
         assertThat(repository.unsavedPatch()).isEqualTo(testDao.patch)
+    }
+
+    @Test
+    fun resetHistoryRestoresFallbackUntilAnotherAudition(): Unit = runBlocking {
+        processAction(LoadAction)
+        processAction(SynthNotesAction(listOf(48), held = false))
+        processAction(ChangePatchAction.Reset(Settings(soundEnabled = true)))
+        processAction(RestoreEditAction(redo = false))
+        assertThat(repository.unsavedPatch().performance.synth.lastNote).isEqualTo(48)
+        processAction(RestoreEditAction(redo = true))
+        assertThat(repository.unsavedPatch().performance.synth.lastNote).isEqualTo(65)
+        processAction(SynthNotesAction(listOf(72), held = false))
+        processAction(RestoreEditAction(redo = false))
+        assertThat(repository.unsavedPatch().performance.synth.lastNote).isEqualTo(72)
+    }
+
+    @Test
+    fun rejectedUndoRetainsTheOriginalDiffForRetry(): Unit = runBlocking {
+        val initial = repository.activePatchWithSource().first().first
+        processAction(BassParameterAction(35, .75f))
+        val changed = repository.unsavedPatch()
+        doThrow(IllegalStateException("Rejected")).doNothing().whenever(pureData).restoreEdit(changed, initial)
+        assertThat(processAction(RestoreEditAction(false))).isInstanceOf(ErrorResult::class.java)
+        assertThat(repository.unsavedPatch()).isEqualTo(changed)
+        processAction(RestoreEditAction(false))
+        verify(pureData, times(2)).restoreEdit(changed, initial)
+        assertThat(repository.unsavedPatch()).isEqualTo(initial)
     }
 
     @Test
@@ -1906,9 +2407,7 @@ class MachineProcessorTests {
             performance = testDao.patch.performance,
             sequenceId = testUid,
             sequence = testDao.patch.sequence,
-            panId = testUid,
             pan = testDao.patch.channel.pan,
-            settingId = testUid,
             position = testDao.patch.channel.setting.position
         )
         assertThat(actual).isEqualTo(expected)
@@ -1934,10 +2433,8 @@ class MachineProcessorTests {
             }.toPersistentList()
         )
         assertThat(actual).isEqualTo(expected)
-        val previous = ViewState(panId = 7, settingId = 11)
+        val previous = ViewState()
         val updated = MachineStateReducer(previous, actual)
-        assertThat(updated.panId).isEqualTo(previous.panId)
-        assertThat(updated.settingId).isEqualTo(previous.settingId)
         assertThat(updated.voiceSettings).isSameInstanceAs(previous.voiceSettings)
         assertThat(updated.voicePans).isSameInstanceAs(previous.voicePans)
         assertThat(updated.voiceSends).isSameInstanceAs(previous.voiceSends)
@@ -1960,9 +2457,7 @@ class MachineProcessorTests {
             performance = testDao.patch.performance.copy(bass = testDao.patch.performance.bass.withValue(1, .1337f)),
             sequenceId = testUid,
             sequence = testDao.patch.sequence,
-            panId = testUid,
             pan = testDao.patch.channel.pan,
-            settingId = testUid,
             position = Position(0.1337f, 0.1337f),
             bassGate = .4f
         )
@@ -1982,12 +2477,10 @@ class MachineProcessorTests {
         val actual = processAction(ChangePatchAction.Randomize(Settings(panEnabled = true)))
         val expected = before.channels.map { it.copy(pan = Pan(.1337f)) }.toPersistentList()
         assertThat(repository.unsavedPatch()).isEqualTo(before.copy(channels = expected))
-        assertThat(actual).isEqualTo(RandomizePanResult(expected.map { it.pan }, testUid))
-        val previous = ViewState(sequenceId = 7, settingId = 11)
+        assertThat(actual).isEqualTo(RandomizePanResult(expected.map { it.pan }))
+        val previous = ViewState(sequenceId = 7)
         val updated = MachineStateReducer(previous, actual)
         assertThat(updated.sequenceId).isEqualTo(previous.sequenceId)
-        assertThat(updated.settingId).isEqualTo(previous.settingId)
-        assertThat(updated.panId).isEqualTo(testUid)
         assertThat(updated.voicePans).isEqualTo(expected.map { it.pan })
         expected.forEach { verify(pureData).changePan(it.name, it.pan) }
         verify(pureData, never()).changeSetting(any(), any(), anyOrNull())
@@ -2040,7 +2533,7 @@ class MachineProcessorTests {
             )
         }
         val selected = processAction(ArmStepAction(7, 0, copyStep = true))
-        assertThat(selected).isEqualTo(SelectStepResult(7, 0, ArmedStep(7, 0)))
+        assertThat(selected).isEqualTo(ArmStepResult(ArmedStep(7, 0), clipboardReady = true))
         processAction(PasteStepAction(7, 17))
         val pasted = repository.unsavedPatch().performance.expression
         assertThat(pasted.synthNotes(17)).containsExactly(48, 52, 55).inOrder()
@@ -2075,7 +2568,6 @@ class MachineProcessorTests {
         processAction(LoadAction)
         processAction(StepVelocityAction(7, 0, 32))
         processAction(StepNoteAction(7, 0, 80 - repository.unsavedPatch().performance.synth.lastNote))
-        processAction(SelectStepAction(6, 17))
         processAction(PasteStepAction(6, 17))
         val expression = repository.unsavedPatch().performance.expression
         assertThat(expression.note(6, 17)).isEqualTo(80)
@@ -2091,7 +2583,7 @@ class MachineProcessorTests {
                     val expression = patch.performance.expression.withPitchedNotes(source, 0, pitches)
                     patch.copy(performance = patch.performance.copy(expression = expression))
                 }
-                processAction(CopyStepAction(source, 0))
+                assertThat(machineProcessor(flowOf(CopyStepAction(source, 0))).toList()).isEmpty()
                 processAction(PasteStepAction(destination, 17))
                 val expression = repository.unsavedPatch().performance.expression
                 assertThat(expression.pitchedNotes(destination, 17)).isEqualTo(pitches.take(1))
@@ -2123,7 +2615,7 @@ class MachineProcessorTests {
         processAction(LoadAction)
         val notes = listOf(89, 93, 96)
         seedExpression(listOf(StepParameterChange.Notes(7, 0, notes)))
-        processAction(CopyStepAction(7, 1))
+        assertThat(machineProcessor(flowOf(CopyStepAction(7, 1))).toList()).isEmpty()
         val before = repository.unsavedPatch().performance.expression
         processAction(StepNoteAction(7, 0, 1))
         assertThat(repository.unsavedPatch().performance.expression).isSameInstanceAs(before)

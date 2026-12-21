@@ -8,18 +8,29 @@ import kotlinx.coroutines.ensureActive
 // Scan native 24-bit stereo before Normal conversion/dither. Keep two seconds
 // below -60 dBFS RMS in BOTH channels, checking non-overlapping 10 ms windows.
 // Warn separately if the render ends before the next possible long Echo.
-internal suspend fun File.trimWaveTail(patternMilliseconds: Long, echoSeconds: Double = 0.0): Boolean =
-    trimWaveTailFrom(echoSeconds) { rate, frames ->
-        require(patternMilliseconds in 0..(frames * 1000 / rate))
-        (patternMilliseconds * rate + 999) / 1000
-    }
+internal suspend fun File.trimWaveTail(
+    patternMilliseconds: Long,
+    echoSeconds: Double = 0.0,
+    finalizedLayout: PcmLayout? = null
+): Boolean = trimWaveTailFrom(echoSeconds, finalizedLayout) { rate, frames ->
+    require(patternMilliseconds in 0..(frames * 1000 / rate))
+    (patternMilliseconds * rate + 999) / 1000
+}
 
-internal suspend fun File.trimWaveTailFrames(patternFrames: Long, echoSeconds: Double): Boolean =
-    trimWaveTailFrom(echoSeconds) { _, _ -> patternFrames }
+internal suspend fun File.trimWaveTailFrames(
+    patternFrames: Long,
+    echoSeconds: Double,
+    finalizedLayout: PcmLayout? = null
+): Boolean = trimWaveTailFrom(echoSeconds, finalizedLayout) { _, _ -> patternFrames }
 
-private suspend fun File.trimWaveTailFrom(echoSeconds: Double, cutoff: (Int, Long) -> Long): Boolean {
-    val limitReached = RandomAccessFile(this, "rw").use { wave ->
-        val layout = wave.readPcmLayout()
+private suspend fun File.trimWaveTailFrom(
+    echoSeconds: Double,
+    finalizedLayout: PcmLayout?,
+    cutoff: (Int, Long) -> Long
+): Boolean {
+    return RandomAccessFile(this, "rw").use { wave ->
+        val layout = finalizedLayout ?: wave.readPcmLayout()
+        if (finalizedLayout != null) check(wave.length() == layout.dataOffset + layout.dataBytes)
         layout.requireStereo24()
         val rate = layout.rate
         val dataOffset = layout.dataOffset
@@ -68,10 +79,15 @@ private suspend fun File.trimWaveTailFrom(echoSeconds: Double, cutoff: (Int, Lon
         // Clocked resonator repeats can be separated by more than two seconds.
         // Confirm silence after the last audible window in the rendered tail.
         val requiredFrames = lastAudibleEnd + 2L * rate
-        if (requiredFrames < frames) wave.setLength(dataOffset + requiredFrames * 6)
+        if (requiredFrames < frames) {
+            val keptBytes = requiredFrames * 6
+            wave.setLength(dataOffset + keptBytes)
+            wave.writeWaveSizes(layout.copy(dataBytes = keptBytes))
+        } else if (finalizedLayout == null) {
+            // Standalone callers still need the original streaming-size validation and repair.
+            wave.writeWaveSizes(wave.readPcmLayout(streamingSizes = true))
+        }
         val quietFrames = frames - lastAudibleEnd
         requiredFrames > frames || (echoSeconds > 2.0 && quietFrames <= echoSeconds * rate)
     }
-    finalizeWaveHeader()
-    return limitReached
 }

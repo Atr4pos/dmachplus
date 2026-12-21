@@ -52,7 +52,7 @@ internal fun LiveLaneLamp(
         val ring: Color
         val lamp: Color
         if (flash > 0f) {
-            ring = lerp(colors.surfaceVariant, Color(0xFF39FF65), flash)
+            ring = lerp(colors.surfaceVariant, colors.secondary, flash)
             lamp = ring
         } else {
             ring = if (selected) colors.primary else colors.outline

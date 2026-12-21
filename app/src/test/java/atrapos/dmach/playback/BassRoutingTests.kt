@@ -130,6 +130,25 @@ class BassRoutingTests {
     }
 
     @Test
+    fun randomArmsReachPlaybackAndRestoreWithoutSendingGestureState() {
+        val player = mock<Kortholt.Player>()
+        val pureData = PureData(player)
+        val patch = defaultPatch()
+        val tracks = patch.performance.tracks.mapIndexed { voice, track ->
+            track.copy(ratchetArmed = voice == 2, randomArmed = voice == 0 || voice >= 6)
+        }
+        val armed = patch.copy(performance = patch.performance.copy(tracks = tracks))
+        pureData.changePerformance(armed.performance)
+        verify(player).sendList("dmach-performance", 47, 193)
+        clearInvocations(player)
+        pureData.restoreEdit(armed, patch)
+        verify(player).sendList("dmach-performance", 47, 0)
+        pureData.restoreEdit(patch, armed)
+        verify(player).sendList("dmach-performance", 47, 193)
+        verifyNoMoreInteractions(player)
+    }
+
+    @Test
     fun recallSeedsRatchetRatesAndLengthEditsLeaveThemAlone() {
         val player = mock<Kortholt.Player>()
         val pureData = PureData(player)

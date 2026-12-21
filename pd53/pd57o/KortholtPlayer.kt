@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.annotation.RawRes
 import androidx.core.content.getSystemService
 import atrapos.dmach.BuildConfig
+import atrapos.dmach.playback.AxisSink
 import atrapos.dmach.playback.ExportQuality
 import atrapos.dmach.playback.FrameWavePlayer
 import atrapos.dmach.playback.IsolatedWavePlayer
@@ -48,6 +49,7 @@ internal class KortholtPlayer(
     FrameWavePlayer,
     LiveTakeStatus,
     PresetSink,
+    AxisSink,
     IsolatedWavePlayer {
 
     override fun liveTakeResult(path: String): Int = nativeTakeResult(path)
@@ -245,8 +247,19 @@ internal class KortholtPlayer(
     private external fun nativeMarkPlay()
 
     override fun sendFloat(receiver: String, x: Float) {
-        if (!initialized) return
-        pdBase.sendFloat(receiver, x)
+        if (!initialized || patchHandle.get() == NOT_SET) return
+        // Retry synchronously so an older value cannot overtake the next edit.
+        if (pdBase.sendFloat(receiver, x) != 0 && initialized && patchHandle.get() != NOT_SET) {
+            check(pdBase.sendFloat(receiver, x) == 0) { "Pd float failed for $receiver" }
+        }
+    }
+
+    private external fun nativeSendAxis(channel: Int, parameter: Int, value: Float): Int
+
+    override fun sendAxis(channel: Int, parameter: Int, value: Float) {
+        if (!initialized || patchHandle.get() == NOT_SET) return
+        val status = synchronized(PdBase::class.java) { nativeSendAxis(channel, parameter, value) }
+        check(status == 0) { "Pd axis failed for $channel/$parameter" }
     }
 
     override fun sendList(receiver: String, vararg args: Any) {

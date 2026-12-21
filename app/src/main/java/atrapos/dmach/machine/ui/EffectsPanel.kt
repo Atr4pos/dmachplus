@@ -95,7 +95,7 @@ internal fun EffectsPanel(
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small)
                         .padding(horizontal = AppTheme.dimens.paddingSmall),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(AppTheme.dimens.paddingSmall)
+                    horizontalArrangement = Arrangement.spacedBy(effectGap())
                 ) {
                     Text("Model", Modifier.width(100.dp), style = MaterialTheme.typography.bodySmall)
                     TextButton(
@@ -264,12 +264,15 @@ internal fun EffectsPanel(
 }
 
 @Composable
+private fun effectGap() = if (LocalFocusPalette.current == null) AppTheme.dimens.paddingSmall else 2.dp
+
+@Composable
 private fun EffectsColumn(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
         modifier = modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.small)
             .verticalScroll(rememberScrollState()).padding(AppTheme.dimens.paddingSmall),
-        verticalArrangement = Arrangement.spacedBy(AppTheme.dimens.paddingSmall)
+        verticalArrangement = Arrangement.spacedBy(effectGap())
     ) { content() }
 }
 
@@ -289,6 +292,7 @@ private fun EffectSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
         Text(
             if (checked) "On" else "Off",
             Modifier.width(94.dp).padding(start = 8.dp),
+            color = LocalFocusPalette.current?.accent ?: Color.Unspecified,
             style = MaterialTheme.typography.bodySmall
         )
     }
@@ -307,6 +311,7 @@ internal fun EffectSlider(
     accessibilityLabel: String = label,
     onValueChangeFinished: (() -> Unit)? = null
 ) {
+    val focus = LocalFocusPalette.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = effectRowHeight)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.small)
@@ -331,8 +336,8 @@ internal fun EffectSlider(
             },
             colors = SliderDefaults.colors(
                 thumbColor = MaterialTheme.colorScheme.secondary,
-                activeTrackColor = MaterialTheme.colorScheme.secondary,
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                activeTrackColor = focus?.accent ?: MaterialTheme.colorScheme.secondary,
+                inactiveTrackColor = focus?.edge ?: MaterialTheme.colorScheme.onSurfaceVariant,
                 activeTickColor = activeTickColor,
                 inactiveTickColor = inactiveTickColor
             )
@@ -340,7 +345,7 @@ internal fun EffectSlider(
         Text(
             display,
             Modifier.width(94.dp).padding(start = 8.dp),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = focus?.accent ?: MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.bodySmall
         )
     }

@@ -11,10 +11,10 @@ import atrapos.dmach.data.StepParameterChange
 import atrapos.dmach.data.Synth
 import atrapos.dmach.data.bassGate
 import atrapos.dmach.data.defaultPatch
+import atrapos.dmach.data.drumAxes
 import atrapos.dmach.data.mutedSequence
 import atrapos.dmach.data.withChanges
 import atrapos.dmach.data.withPan
-import atrapos.dmach.data.withPosition
 import atrapos.dmach.data.withSelectedSetting
 import atrapos.dmach.db.PatchRepository
 import atrapos.dmach.playback.AudioFocus
@@ -80,6 +80,7 @@ class MachineProcessor(
 
     internal suspend fun isCurrentRender(source: atrapos.dmach.playback.RenderSnapshot) = waveExporter.isCurrent(source)
     internal val audioStartFailed get() = playbackController.audioStartFailed
+    internal val notificationFailed get() = playbackController.notificationFailed
     internal val playbackFailures get() = playbackController.playbackFailures
     internal val focusFailed = MutableStateFlow(false)
     internal val settingsFailed = MutableStateFlow(false)
@@ -87,10 +88,14 @@ class MachineProcessor(
     private val channelTaps = ChannelTapTracker()
     private val transportMutex = Mutex()
     private val draftMutex = Mutex()
+    private val history = EditHistory()
+    internal val editStatus get() = history.status
     private var appliedSource = -1L
+    private val pendingInstruments = mutableSetOf<Int>()
 
     @Volatile
     private var transportRequested = false
+    private var stopPending = false
     private var playLossCount = 0L
 
     @Volatile
@@ -107,6 +112,8 @@ class MachineProcessor(
         val notes: List<Int>
     )
     private val pendingLiveNotes = mutableMapOf<Int, PendingLiveNotes>()
+
+    @Volatile
     private var fourNoteSynth = false
     private var appliedFourNoteSynth: Boolean? = null
     private var armedStepChannel = -1
@@ -128,37 +135,27 @@ class MachineProcessor(
                 // A recall cannot initialize the rest of a pending full preset.
                 // Its edits are already included when load reads the latest draft.
                 appliedSource >= patchRepository.fullLoadSource && it.third > appliedSource
-            }.sendToPureData { (patch, channel) ->
-                touchMutex.withLock {
-                    pendingLiveNotes.remove(channel)
-                    if (channel == 7) {
-                        liveKeys = emptyList()
-                        heldKeys = emptyList()
-                    } else {
-                        pendingBass = null
-                        bassTouches = emptyList()
+            }.onEach { (patch, channel, source) ->
+                pendingInstruments.add(channel)
+                // Retry only undelivered voices, never the import or the full preset.
+                val pending = pendingInstruments.iterator()
+                while (pending.hasNext()) {
+                    val voice = pending.next()
+                    val sent = try {
+                        deliverInstrument(patch, voice, source)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        deliverInstrument(patch, voice, source)
                     }
-                    pureData.recallInstrument(patch, channel)
+                    if (!sent) return@onEach
+                    pending.remove()
                 }
-            }.computeResult { (patch, _, source) ->
+            }.filter { it.third == patchRepository.draftRevision }.computeResult { (patch, _, source) ->
+                channelTaps.reset()
                 appliedSource = source
-                ChangePatchResult(
-                    lfoSource = source,
-                    voiceSettings = patch.channels.map { it.settings },
-                    voicePans = patch.channels.map { it.pan },
-                    effects = patch.effects,
-                    voiceSends = patch.channels.map {
-                        it.voiceSends()
-                    },
-                    performance = patch.performance,
-                    sequenceId = random.nextInt(),
-                    sequence = patch.sequence,
-                    panId = random.nextInt(),
-                    pan = patch.channel.pan,
-                    settingId = random.nextInt(),
-                    position = patch.channel.setting.position,
-                    bassGate = patch.bassGate()
-                )
+                history.select(source)
+                patchResult(patch, source)
             }
         },
         // One subscription orders capture, working-copy edits, audio sends and results.
@@ -167,18 +164,13 @@ class MachineProcessor(
             it is DraftEdit ||
                 it is DraftAction ||
                 it == PlayPauseAction ||
-                it is SelectStepAction ||
                 it is ReleaseBassPadAction ||
                 it is BassPerformanceAction ||
-                it is SynthParameterAction ||
                 it is SynthKeyboardAction ||
-                it is ChangeLfoAction ||
                 it is FocusAction ||
                 it is SelectChannelAction ||
-                it is ChannelTapAction ||
                 it is SelectSettingAction ||
-                it is LiveDrumAction ||
-                it is AssignLivePadAction
+                it is LiveDrumAction
         }.processDraft { input ->
             input.transform<Action, Result> { incoming ->
                 val edit = incoming as? DraftEdit
@@ -188,11 +180,38 @@ class MachineProcessor(
                         patchRepository.draftRevision
                     else -> null
                 }
-                if (revision != null && revision != patchRepository.draftRevision) return@transform
+                val draftSource = patchRepository.draftRevision
+                if (revision != null && revision != draftSource) return@transform
+                val previousDraft = patchRepository.workingPatch
                 when (action) {
+                    is ChangeTempoAction -> emitAll(changeTempo(action, revision, edit?.gesture == null))
+                    FinishTempoAction -> {
+                        updatePlaybackInfo()
+                        return@transform
+                    }
+                    is RestoreEditAction -> {
+                        var tempoChanged = false
+                        val restored = patchRepository.updateDraft(draftSource) { previous ->
+                            val target = history.restore(draftSource, action.redo, previous) ?: return@updateDraft null
+                            // A rejected batch must leave both the diff baseline and history intact.
+                            pureData.restoreEdit(previous, target, history.singleCell)
+                            tempoChanged = previous.tempo != target.tempo
+                            target
+                        } ?: return@transform
+                        history.applied()
+                        if (tempoChanged) updatePlaybackInfo()
+                        emit(
+                            patchResult(restored, draftSource).copy(
+                                steps = restored.steps,
+                                tempo = restored.tempo,
+                                swing = restored.swing
+                            )
+                        )
+                        return@transform
+                    }
                     PlayPauseAction -> transportMutex.withLock {
                         if (playbackController.consumePlaybackFailure()) transportRequested = false
-                        transportRequested = !transportRequested
+                        transportRequested = !stopPending && !transportRequested
                         if (transportRequested) playLossCount = audioFocus.permanentLosses
                         updatePlayback(hasAudioFocus, requestFocus = transportRequested)
                     }
@@ -270,12 +289,38 @@ class MachineProcessor(
                             lateinit var before: Patch
                             val patch = patchRepository.updateDraft(revision) {
                                 before = it
-                                it.withRecordedNotes(action.channel, recorded)
+                                it.withStepNotes(action.channel, recorded.first(), recorded.drop(1), recorded = true)
                             } ?: return@transform
                             pureData.changeSingleStep(before, patch, action.channel, recorded.first())
                             emit(ChangeSequenceResult(random.nextInt(), patch.sequence))
                             emit(PerformanceResult(patch.performance))
                         }
+                    }
+                    DisarmStepAction -> {
+                        armedStepChannel = -1
+                        armedStep = -1
+                        emit(DisarmStepResult)
+                    }
+                    is KeyboardStepAction -> {
+                        val (channel, step) = action.target
+                        if (channel !in 6..7 || channel != armedStepChannel || step != armedStep) return@transform
+                        lateinit var before: Patch
+                        val patch = patchRepository.updateDraft(revision) {
+                            before = it
+                            it.editKeyboardStep(action)
+                        } ?: return@transform
+                        if (patch.sequence !== before.sequence) {
+                            pureData.changeSingleStep(before, patch, channel, step)
+                            emit(ChangeSequenceResult(random.nextInt(), patch.sequence))
+                        } else {
+                            pureData.changeEditedStep(
+                                before.performance.expression,
+                                patch.performance.expression,
+                                channel,
+                                step
+                            )
+                        }
+                        emit(PerformanceResult(patch.performance))
                     }
                     is ArmStepAction -> {
                         if (action.copyStep) {
@@ -290,7 +335,7 @@ class MachineProcessor(
                         } else {
                             null
                         }
-                        emit(SelectStepResult(action.channel, action.step, target))
+                        emit(ArmStepResult(target, clipboardReady = copiedStep != null))
                     }
                     ReleaseBassPadAction -> {
                         touchMutex.withLock {
@@ -303,7 +348,6 @@ class MachineProcessor(
                         val (patch, source) = patchRepository.currentDraft()
                         if (revision != null && revision != source) return@transform
                         copiedStep = Triple(action.channel, action.step, patch.performance.expression)
-                        emit(SelectStepResult(action.channel, action.step))
                     }
                     is PasteStepAction -> {
                         val source = copiedStep
@@ -340,14 +384,15 @@ class MachineProcessor(
                                 val updated = before.withChanges(changes)
                                 patch.copy(performance = patch.performance.copy(expression = updated))
                             } ?: return@transform
-                            pureData.changeEditedStep(before, patch.performance.expression, channel, step)
+                            pureData.editSequence {
+                                changeEditedStep(before, patch.performance.expression, channel, step)
+                            }
                             emit(PerformanceResult(patch.performance))
                         } else {
                             emit(PerformanceResult(patchRepository.unsavedPatch().performance))
                         }
                     }
                     is BassPerformanceAction -> pureData.bassPerformance(action.hold, action.sustain)
-                    is SelectStepAction -> emit(SelectStepResult(action.channel, action.step))
                     is StepGainDragAction -> {
                         // A hold can paste and start dragging before Compose sees the new gain.
                         // Apply each movement after the paste, keeping only sub-unit motion.
@@ -403,6 +448,7 @@ class MachineProcessor(
                                     )
                                 )
                             } ?: return@transform
+                            history.audition()
                             pureData.changeSynthFallback(pressed)
                             if (targeted) {
                                 pureData.changeEditedStep(before, patch.performance.expression, 7, step)
@@ -428,6 +474,10 @@ class MachineProcessor(
                         }
                     }
                     else -> emitAll(orderedEdit(action, revision))
+                }
+                val updated = patchRepository.workingPatch
+                if (previousDraft != null && updated != null && draftSource == patchRepository.draftRevision) {
+                    history.record(draftSource, edit?.gesture, action, previousDraft, updated)
                 }
             }
         },
@@ -464,6 +514,9 @@ class MachineProcessor(
         actions.filterIsInstance<RetryAudioAction>().process { input ->
             input.transform { playbackController.retryAudio() }
         },
+        actions.filterIsInstance<RetryNotificationAction>().process { input ->
+            input.transform { playbackController.retryNotification() }
+        },
         actions.filterIsInstance<FailedPlaybackAction>().transform { action ->
             transportMutex.withLock {
                 if (playbackController.consumePlaybackFailure(action.request) && transportRequested) {
@@ -475,31 +528,51 @@ class MachineProcessor(
         actions.filterIsInstance<ResumeAction>().flatMapLatest { action -> flowOf(action).process(resume) },
         playback(actions.filter { it == PlaybackAction || it == RetryFocusAction }.map { PlaybackAction }),
         settings(actions.filter { it == SettingsAction || it == RetryFocusAction }.map { SettingsAction }),
-        actions.filterIsInstance<ChangeSettingsAction>().process(changeSettings),
+        actions.filterIsInstance<SettingsEdit>().process(changeSettings),
         actions.filterIsInstance<ConfigAction>().process(config),
         actions.filterIsInstance<ExportAction>().process(export),
         actions.filterIsInstance<ExportFileAction>().process(exportFile),
         actions.filterIsInstance<DismissAction>().process(dismiss)
     )
 
+    // Refresh IDs shared the randomizer with musical edits. Keep subsequent draws in order.
+    private fun advanceEditorDraws(count: Int) {
+        repeat(count) { random.nextInt() }
+    }
+
+    private fun patchResult(patch: Patch, source: Long): ChangePatchResult =
+        ChangePatchResult(
+            lfoSource = source,
+            voiceSettings = patch.channels.map { it.settings },
+            voicePans = patch.channels.map { it.pan },
+            effects = patch.effects,
+            voiceSends = patch.channels.map {
+                it.voiceSends()
+            },
+            performance = patch.performance,
+            sequenceId = random.nextInt().also { advanceEditorDraws(2) },
+            sequence = patch.sequence,
+            pan = patch.channel.pan,
+            position = patch.channel.setting.position,
+            bassGate = patch.bassGate()
+        )
+
     private fun orderedEdit(action: Action, revision: Long?): Flow<Result> = when (action) {
-        is BassGainAction -> flow {
-            val patch = patchRepository.updateDraft(revision) { old ->
-                val bass = old.channels[6]
-                val settings = bass.settings.map {
-                    when {
-                        it.hIndex == 9 -> it.copy(x = action.value.coerceIn(0f, 1f))
-                        it.vIndex == 9 -> it.copy(y = action.value.coerceIn(0f, 1f))
-                        else -> it
-                    }
-                }
-                old.copy(channels = old.channels.set(6, bass.copy(settings = settings)))
-            } ?: return@flow
-            patch.channels[6].settings.firstOrNull { it.hIndex == 9 || it.vIndex == 9 }?.let {
-                pureData.changeSetting("bas", it)
+        is VoiceSoundAction -> changeVoiceSound(action, revision)
+        is BassGainAction -> changeVoiceAxis(6, 9, action.value, revision)
+        is DrumParameterAction -> changeVoiceAxis(action.channel, action.parameter, action.value, revision)
+        is AssignDrumPadAction -> flowOf(action)
+            .modifyPatch(revision) { edit, patch ->
+                if (edit.channel !in 0..5) return@modifyPatch patch
+                val axes = edit.axes
+                val settings = patch.channels[edit.channel].settings
+                if (axes != null && !axes.availableIn(settings)) return@modifyPatch patch
+                val tracks = patch.performance.tracks.toMutableList()
+                tracks[edit.channel] = tracks[edit.channel].copy(drumPad = axes)
+                patch.copy(performance = patch.performance.copy(tracks = tracks))
             }
-            emit(selectionResult(patch))
-        }
+            .map { PerformanceResult(it.patch.performance) }
+        is MoveDrumPadAction -> moveDrumPad(action, revision)
         is BassParameterAction -> flow {
             val patch = patchRepository.updateDraft(revision) {
                 it.copy(
@@ -512,13 +585,13 @@ class MachineProcessor(
             emit(PerformanceResult(patch.performance))
         }
         is SynthParameterAction -> flow {
-            val patch = patchRepository.updatePatch {
+            val patch = patchRepository.updateDraft(revision) {
                 it.copy(
                     performance = it.performance.copy(
                         synth = it.performance.synth.withValue(action.parameter, action.value)
                     )
                 )
-            }
+            } ?: return@flow
             pureData.changeSynthParameter(action.parameter, patch.performance.synth.values[action.parameter])
             emit(PerformanceResult(patch.performance))
         }
@@ -553,7 +626,7 @@ class MachineProcessor(
         is ToggleLiveStepAction -> flow {
             val channel = action.channel
             val step = action.step
-            var changes = emptyList<StepParameterChange>()
+            lateinit var before: Patch
             val patch = patchRepository.updateDraft(revision) { current ->
                 if (current.presetKey != action.presetKey ||
                     step >= current.performance.tracks[channel].effectiveLength(current.steps)
@@ -563,7 +636,8 @@ class MachineProcessor(
                 val index = Patch.sequenceIndex(channel, step)
                 val mask = Patch.sequenceMask(channel)
                 val bits = current.sequence[index] xor mask
-                changes = buildList {
+                before = current
+                val changes = buildList {
                     add(StepParameterChange.Gain(channel, step, StepExpression.DEFAULT_VELOCITY))
                     val removed = bits and mask == 0
                     if (channel < 6 && removed) {
@@ -580,20 +654,14 @@ class MachineProcessor(
                     performance = current.performance.copy(expression = expression)
                 )
             } ?: return@flow
-            if (changes.isEmpty()) return@flow
-            pureData.editSequence {
-                changeStepExpressions(patch.performance.expression, changes)
-                changeSequence(patch.mutedSequence(), patch.sequence)
-            }
+            pureData.changeSingleStep(before, patch, channel, step)
             emit(ChangeSequenceResult(random.nextInt(), patch.sequence))
             emit(PerformanceResult(patch.performance))
         }
         is SelectChannelAction -> selectChannel(flowOf(action))
-        is ChannelTapAction -> tapChannel(flowOf(action))
+        is ChannelTapAction -> tapChannel(action, revision)
         is SelectSettingAction -> selectSetting(flowOf(action))
-        is ChangePositionAction -> changePosition(action, revision)
         is ChangePanAction -> changePan(action, revision)
-        is ChangeTempoAction -> changeTempo(action, revision)
         is ChangeSwingAction -> changeSwing(action, revision)
         is LiveDrumAction -> flow {
             touchMutex.withLock {
@@ -670,8 +738,25 @@ class MachineProcessor(
                 patch.copy(performance = patch.performance.copy(tracks = tracks))
             }
             .map { PerformanceResult(it.patch.performance) }
+        is LiveArmAction -> flow {
+            val updated = patchRepository.updateDraft(revision) { patch ->
+                if (patch.presetKey != action.presetKey) return@updateDraft null
+                val track = patch.performance.tracks[action.channel]
+                val next = when (action.control) {
+                    LiveArm.RATCHET -> track.copy(ratchetArmed = action.armed)
+                    LiveArm.RANDOM -> track.copy(randomArmed = action.armed)
+                }
+                if (next == track) return@updateDraft null
+                val tracks = patch.performance.tracks.toMutableList()
+                tracks[action.channel] = next
+                val performance = patch.performance.copy(tracks = tracks)
+                if (action.control == LiveArm.RANDOM) pureData.changeRandomArms(performance)
+                patch.copy(performance = performance)
+            } ?: return@flow
+            emit(PerformanceResult(updated.performance))
+        }
         is AssignLivePadAction -> flowOf(action)
-            .modifyPatch { edit, patch ->
+            .modifyPatch(revision) { edit, patch ->
                 if (patch.presetKey != edit.presetKey) return@modifyPatch patch
                 val tracks = patch.performance.tracks.toMutableList()
                 val track = tracks[edit.channel]
@@ -703,20 +788,52 @@ class MachineProcessor(
                 current.copy(steps = steps, performance = current.performance.copy(tracks = tracks))
             } ?: return@flow
             if (expanded) {
-                // Set lane limits before raising the playback ceiling.
-                patch.performance.tracks.forEachIndexed { channel, track ->
-                    pureData.changeTrackLength(channel, track.lengthOverride)
+                pureData.editSequence {
+                    patch.performance.tracks.forEachIndexed { channel, track ->
+                        changeTrackLength(channel, track.lengthOverride)
+                    }
+                    changeSteps(patch.steps)
                 }
-                pureData.changeSteps(patch.steps)
                 emit(ChangeStepsResult(patch.steps, random.nextInt(), patch.performance))
             } else {
                 pureData.changeTrackLength(action.channel, action.length)
                 emit(PerformanceResult(patch.performance))
             }
         }
+        is DeletePageAction -> flow {
+            val patch = patchRepository.updateDraft(revision) { current ->
+                if (current.steps != action.expectedSteps || !current.steps.canDeletePage(action.page)) {
+                    return@updateDraft null
+                }
+                current.deletePage(action.page)
+            } ?: return@flow
+            armedStepChannel = -1
+            armedStep = -1
+            pureData.editSequence {
+                changeExpression(patch.performance.expression)
+                changeSequence(patch.mutedSequence(), patch.sequence)
+                if (patch.steps != action.expectedSteps) changeSteps(patch.steps)
+            }
+            emit(DeletePageResult(random.nextInt(), patch.sequence, patch.steps, patch.performance))
+        }
         is ChangeStepsAction -> changeSteps(action, revision)
         is ChangePatchAction -> changePatch(action, revision)
         else -> error("Not an ordered edit: $action")
+    }
+
+    private suspend fun deliverInstrument(patch: Patch, channel: Int, source: Long) = touchMutex.withLock {
+        // A later instrument event carries both voices. A full load supersedes the pending set.
+        if (source != patchRepository.draftRevision) return@withLock false
+        pendingLiveNotes.remove(channel)
+        if (channel == 7) {
+            liveKeys = emptyList()
+            heldKeys = emptyList()
+        } else {
+            pendingBass = null
+            bassTouches = emptyList()
+        }
+        pureData.recallInstrument(patch, channel)
+        true
     }
 
     private val debug: (Flow<DebugAction>) -> Flow<DebugResult> = { actions ->
@@ -782,6 +899,8 @@ class MachineProcessor(
                     }
                     .computeResult<Pair<Patch, Long>, Result> { (patch, source) ->
                         appliedSource = source
+                        pendingInstruments.clear()
+                        history.select(source)
                         val channel = patch.channel
                         LoadResult(
                             lfoSource = source,
@@ -795,17 +914,15 @@ class MachineProcessor(
                             },
                             title = patch.title,
                             bank = patch.bank,
-                            sequenceId = random.nextInt(),
+                            sequenceId = random.nextInt().also { advanceEditorDraws(2) },
                             sequence = patch.sequence,
                             mutedChannels = patch.mutedChannels,
                             selectedChannel = patch.selectedChannel,
                             selectedSetting = channel.selectedSetting,
-                            settingId = random.nextInt(),
                             settingsSize = channel.settings.size,
                             hText = channel.setting.hText,
                             vText = channel.setting.vText,
                             position = channel.setting.position,
-                            panId = random.nextInt(),
                             pan = channel.pan,
                             tempo = patch.tempo,
                             swing = patch.swing,
@@ -827,10 +944,9 @@ class MachineProcessor(
                 touchMutex.withLock { applyAudioFocus(hasAudioFocus) }
                 playbackController.resumeAudio()
                 val patch = patchRepository.unsavedPatch()
+                advanceEditorDraws(2)
                 ResumeResult(
-                    settingId = random.nextInt(),
                     position = patch.channel.setting.position,
-                    panId = random.nextInt(),
                     pan = patch.channel.pan,
                     bassGate = patch.bassGate()
                 )
@@ -854,7 +970,6 @@ class MachineProcessor(
                         if (update.isFailure) {
                             focusFailed.value = true
                             transportRequested = false
-                            emit(PlaybackResult(false))
                             try {
                                 touchMutex.withLock {
                                     hasAudioFocus = false
@@ -866,7 +981,8 @@ class MachineProcessor(
                                 try {
                                     audioFocus.abandonAudioFocus()
                                 } finally {
-                                    playbackController.stopPlayback()
+                                    stopTransport()
+                                    emit(PlaybackResult(false))
                                 }
                             }
                             return@transform
@@ -899,6 +1015,28 @@ class MachineProcessor(
             }
     }
 
+    private suspend fun updatePlaybackInfo() {
+        patchRepository.workingPatch?.let { playbackController.updateInfo(it.title, it.tempo) }
+    }
+
+    // A failed Stop must never become an automatic Play on a focus grant.
+    private suspend fun FlowCollector<Result>.stopTransport() {
+        try {
+            playbackController.stopPlayback()
+            stopPending = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: PlaybackController.StopRejected) {
+            stopPending = true
+            transportRequested = false
+            emit(PlaybackResult(true))
+            throw error
+        } catch (cleanup: Exception) {
+            stopPending = false
+            emit(ErrorResult(cleanup))
+        }
+    }
+
     // Caller holds transportMutex for both the transition and its published state.
     private suspend fun FlowCollector<Result>.updatePlayback(hasFocus: Boolean, requestFocus: Boolean) {
         val play: Boolean
@@ -907,10 +1045,13 @@ class MachineProcessor(
             // A retry can retire an interrupted request before its loss reaches this collector.
             play = transportRequested && hasFocus && !audioFocus.isOutdated(true)
             if (play) {
+                updatePlaybackInfo()
                 playbackController.startPlayback()
             } else if (!requestFocus) {
-                playbackController.stopPlayback()
+                stopTransport()
             }
+        } catch (rejected: PlaybackController.StopRejected) {
+            throw rejected
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -937,12 +1078,19 @@ class MachineProcessor(
                 input
                     .onEach {
                         touchMutex.withLock {
-                            fourNoteSynth = it.fourNoteSynth
-                            if (appliedFourNoteSynth != fourNoteSynth) {
-                                pureData.synthPolyphony(fourNoteSynth)
+                            if (appliedFourNoteSynth != it.fourNoteSynth) {
+                                pureData.synthPolyphony(it.fourNoteSynth)
+                                fourNoteSynth = it.fourNoteSynth
                                 appliedFourNoteSynth = fourNoteSynth
                             }
+                            settingsFailed.value = false
                         }
+                    }
+                    .retry(1) { it is Exception && it !is CancellationException }
+                    .catch { error ->
+                        if (error is CancellationException || error !is Exception) throw error
+                        settingsFailed.value = true
+                        throw error
                     }
                     .computeResult { settings ->
                         SettingsResult(settings)
@@ -950,10 +1098,13 @@ class MachineProcessor(
             }
     }
 
-    private val changeSettings: (Flow<ChangeSettingsAction>) -> Flow<ChangeSettingsResult> = { actions ->
+    private val changeSettings: (Flow<SettingsEdit>) -> Flow<ChangeSettingsResult> = { actions ->
         actions
             .onEach { action ->
-                settingsRepository.updateSetting(action.setting, action.enabled)
+                when (action) {
+                    is ChangeSettingsAction -> settingsRepository.updateSetting(action.setting, action.enabled)
+                    is ChangeThemeAction -> settingsRepository.updateTheme(action.theme)
+                }
             }
             .computeResult {
                 ChangeSettingsResult
@@ -967,11 +1118,11 @@ class MachineProcessor(
             }
     }
 
-    private val export: (Flow<ExportAction>) -> Flow<ExportResult> = { actions ->
+    private val export: (Flow<ExportAction>) -> Flow<Result> = { actions ->
         actions.transform {
             transportMutex.withLock {
                 transportRequested = false
-                playbackController.stopPlayback()
+                stopTransport()
                 audioFocus.abandonAudioFocus()
                 emit(ExportResult)
             }
@@ -1068,14 +1219,9 @@ class MachineProcessor(
                 patch.performance.expression
             }
             val changes = buildList {
-                val indices = if (action is ChangeSequenceAction.Paint) {
-                    action.cell.first..action.cell.first
-                } else {
-                    patch.sequence.indices
-                }
-                for (index in indices) {
+                fun collectChanges(index: Int) {
                     val changed = patch.sequence[index] xor sequence[index]
-                    if (changed == 0) continue
+                    if (changed == 0) return
                     val step = index % Patch.STEPS
                     val firstChannel = (index / Patch.STEPS) * Patch.MASKS.size
                     for (bit in Patch.MASKS.indices) {
@@ -1103,6 +1249,13 @@ class MachineProcessor(
                         }
                     }
                 }
+                when (action) {
+                    is ChangeSequenceAction.Paint -> collectChanges(action.cell.first)
+                    is ChangeSequenceAction.Paste -> repeat(Patch.GROUPS) { group ->
+                        val start = group * Patch.STEPS + action.destinationPage * Patch.PAGE_STEPS
+                        repeat(Patch.PAGE_STEPS) { collectChanges(start + it) }
+                    }
+                }
             }
             val expression = source.withChanges(changes)
             patch.copy(sequence = sequence, performance = patch.performance.copy(expression = expression))
@@ -1115,7 +1268,7 @@ class MachineProcessor(
                 changeSequence(updated.mutedSequence(), updated.sequence)
             }
         }
-        emit(ChangeSequenceResult(action.sequenceId, updated.sequence))
+        emit(ChangeSequenceResult((action as? ChangeSequenceAction.Paint)?.sequenceId, updated.sequence))
         emit(PerformanceResult(updated.performance))
     }
 
@@ -1133,10 +1286,10 @@ class MachineProcessor(
             }
     }
 
-    private val tapChannel: (Flow<ChannelTapAction>) -> Flow<ChannelTapResult> = { actions ->
-        actions.computeResult { action ->
+    private fun tapChannel(action: ChannelTapAction, revision: Long?): Flow<ChannelTapResult> =
+        flow {
             var muteChanged = false
-            val updated = patchRepository.updatePatch { patch ->
+            val updated = patchRepository.updateDraft(revision) { patch ->
                 val mute = channelTaps.shouldMute(
                     action.channel,
                     action.tappedAtMs,
@@ -1149,18 +1302,19 @@ class MachineProcessor(
                 }
                 muteChanged = mutedChannels != patch.mutedChannels
                 patch.copy(selectedChannel = action.channel, mutedChannels = mutedChannels)
-            }
+            } ?: return@flow
             if (muteChanged) {
-                if (action.channel in 0..5) pureData.drumMuted(action.channel, action.channel in updated.mutedChannels)
-                pureData.changeSequence(updated.mutedSequence(), updated.sequence)
-                when (action.channel) {
-                    6 -> pureData.bassMuted(6 in updated.mutedChannels)
-                    7 -> pureData.synthMuted(7 in updated.mutedChannels)
+                pureData.editSequence {
+                    if (action.channel in 0..5) drumMuted(action.channel, action.channel in updated.mutedChannels)
+                    changeMutedLane(updated, action.channel)
+                    when (action.channel) {
+                        6 -> bassMuted(6 in updated.mutedChannels)
+                        7 -> synthMuted(7 in updated.mutedChannels)
+                    }
                 }
             }
-            ChannelTapResult(selectionResult(updated), updated.mutedChannels)
+            emit(ChannelTapResult(selectionResult(updated), updated.mutedChannels))
         }
-    }
 
     private val focus: (Flow<FocusAction>) -> Flow<FocusResult> = { actions ->
         actions
@@ -1191,36 +1345,70 @@ class MachineProcessor(
         return updated
     }
 
-    private fun Patch.withRecordedNotes(channel: Int, recorded: List<Int>): Patch {
-        val step = recorded.first()
-        val notes = recorded.drop(1)
+    private fun Patch.editKeyboardStep(action: KeyboardStepAction): Patch? {
+        val (channel, step) = action.target
+        if (step !in 0 until steps.value ||
+            action.notes.any { it !in Synth.LOWEST_MIDI_NOTE..Synth.HIGHEST_MIDI_NOTE }
+        ) {
+            return null
+        }
+        val occupied = hasHit(channel, step)
+        val current = if (occupied) performance.expression.pitchedNotes(channel, step) else emptyList()
+        val limit = if (channel == 6) {
+            // Same allocation buckets as sendDirectBass and captureLiveNotes.
+            val controls = performance.bass.values
+            if ((controls[48] * 3).toInt() < 2) 1 else (controls[49] * 4).toInt().coerceAtMost(3) + 1
+        } else if (fourNoteSynth) {
+            4
+        } else {
+            8
+        }
+        val notes = when {
+            action.notes.isEmpty() -> emptyList()
+            !action.chord -> liveChord(action.notes).let { if (it.size <= limit) it else it.takeLast(limit) }
+            else -> {
+                // Add against the ordered draft, even when two taps arrive before recomposition.
+                val chord = current.toMutableList()
+                if (occupied && chord.isEmpty()) chord.add(defaultStepNote(this, channel))
+                for (note in liveChord(action.notes)) {
+                    if (!chord.remove(note) && chord.size < limit) chord.add(note)
+                }
+                chord
+            }
+        }
+        if (notes == current && occupied == notes.isNotEmpty()) return null
+        return withStepNotes(channel, step, notes)
+    }
+
+    private fun Patch.withStepNotes(
+        channel: Int,
+        step: Int,
+        notes: List<Int>,
+        recorded: Boolean = false
+    ): Patch {
         val index = Patch.sequenceIndex(channel, step)
         val mask = Patch.sequenceMask(channel)
-        var expression = if (channel == 6) {
-            performance.expression.withBassNotes(step, notes)
-        } else {
-            performance.expression.withSynthNotes(step, notes)
-        }
-        if (sequence[index] and mask == 0 || expression.velocity(channel, step) == 0) {
+        val bits = if (notes.isEmpty()) sequence[index] and mask.inv() else sequence[index] or mask
+        var expression = performance.expression.withPitchedNotes(channel, step, notes)
+        if (notes.isEmpty() || sequence[index] and mask == 0 || (recorded && expression.velocity(channel, step) == 0)) {
             expression = expression.withVelocity(channel, step, StepExpression.DEFAULT_VELOCITY)
         }
         return copy(
-            sequence = sequence.set(index, sequence[index] or mask),
+            sequence = if (bits == sequence[index]) sequence else sequence.set(index, bits),
             performance = performance.copy(expression = expression)
         )
     }
 
     private fun selectionResult(patch: Patch): SelectChannelResult {
         val channel = patch.channel
+        advanceEditorDraws(2)
         return SelectChannelResult(
             selectedChannel = patch.selectedChannel,
             selectedSetting = channel.selectedSetting,
-            settingId = random.nextInt(),
             settingsSize = channel.settings.size,
             hText = channel.setting.hText,
             vText = channel.setting.vText,
             position = channel.setting.position,
-            panId = random.nextInt(),
             pan = channel.pan,
             bassGate = patch.bassGate()
         )
@@ -1233,9 +1421,9 @@ class MachineProcessor(
             }
             .computeResult { pwa ->
                 val channel = pwa.patch.channel
+                advanceEditorDraws(1)
                 SelectSettingResult(
                     selectedSetting = channel.selectedSetting,
-                    settingId = random.nextInt(),
                     hText = channel.setting.hText,
                     vText = channel.setting.vText,
                     position = channel.setting.position,
@@ -1244,27 +1432,142 @@ class MachineProcessor(
             }
     }
 
-    private fun changePosition(action: ChangePositionAction, revision: Long?): Flow<Result> = flow {
-        var previous: Position? = null
+    private fun changeVoiceSound(action: VoiceSoundAction, revision: Long?): Flow<Result> = flow {
+        val voice = action.channel
+        val init = defaultPatch()
+        lateinit var before: Patch
         val patch = patchRepository.updateDraft(revision) { current ->
+            if (voice !in current.channels.indices || voice != current.selectedChannel) return@updateDraft null
+            before = current
             val channel = current.channel
-            val setting = channel.setting
-            val changed = current.selectedChannel != action.channel ||
-                channel.selectedSetting != action.setting ||
-                setting.hIndex != action.horizontal ||
-                setting.vIndex != action.vertical
-            if (action.channel != null && changed) {
-                return@updateDraft null
+            val defaults = init.channels[voice].settings
+            val settings = when {
+                !action.randomize -> defaults
+                voice == 6 -> channel.settings
+                else -> channel.settings.map { random.nextSetting(channel.name, it, defaults) }
             }
-            previous = setting.position
-            current.withPosition(action.position)
+            val performance = current.performance
+            val next = when (voice) {
+                6 -> performance.copy(
+                    bass = if (action.randomize) {
+                        random.nextBassSound(performance.bass, SoundMode.REGULAR)
+                    } else {
+                        init.performance.bass
+                    }
+                )
+                7 -> performance.copy(
+                    synth = if (action.randomize) {
+                        random.nextPolySound(performance.synth)
+                    } else {
+                        performance.synth.copy(
+                            values = init.performance.synth.values.mapIndexed { id, value ->
+                                if (id == 48) performance.synth.values[id] else value
+                            }
+                        )
+                    }
+                )
+                else -> performance
+            }
+            current.copy(channels = current.channels.set(voice, channel.copy(settings = settings)), performance = next)
         } ?: return@flow
-        pureData.changeSetting(patch.channel.name, patch.channel.setting, previous)
+        if (patch == before) return@flow
+        pureData.editSequence {
+            patch.channel.settings.forEachIndexed { index, setting ->
+                val old = before.channel.settings.getOrNull(index)
+                if (old != setting) changeSetting(patch.channel.name, setting, old?.position)
+            }
+            if (voice == 6) {
+                if (patch.performance.bass.independentBands != before.performance.bass.independentBands) {
+                    changeBassBands(patch.performance.bass)
+                }
+                patch.performance.bass.values.forEachIndexed { id, value ->
+                    if (value != before.performance.bass.values[id] &&
+                        (id in 1..36 || id in 40..44 || id == 48 || id == 49 || id == 53 || id == 64)
+                    ) {
+                        changeBassParameter(id, value)
+                    }
+                }
+            } else if (voice == 7) {
+                patch.performance.synth.values.forEachIndexed { id, value ->
+                    if (value != before.performance.synth.values[id]) changeSynthParameter(id, value)
+                }
+            }
+        }
+        if (patch.performance != before.performance) emit(PerformanceResult(patch.performance))
+        if (patch.channel.settings != before.channel.settings) {
+            emit(VoiceSettingsResult(patch.channels))
+            emit(selectionResult(patch))
+        }
+    }
+
+    // Quick Controls can edit either axis without selecting its Focus pad. Resolve the partner
+    // inside the draft lock so interleaved drags cannot restore an older value.
+    private fun changeVoiceAxis(voice: Int, id: Int, value: Float, revision: Long?): Flow<Result> = flow {
+        if (!value.isFinite()) return@flow
+        val bounded = value.coerceIn(0f, 1f)
+        lateinit var previous: Position
+        var pad = -1
+        val patch = patchRepository.updateDraft(revision) { current ->
+            val channel = current.channels.getOrNull(voice) ?: return@updateDraft null
+            pad = channel.settings.indexOfFirst { it.hIndex == id || it.vIndex == id }
+            val old = channel.settings.getOrNull(pad) ?: return@updateDraft null
+            previous = old.position
+            val horizontal = old.hIndex == id
+            if (bounded == (if (horizontal) old.x else old.y)) return@updateDraft null
+            val next = if (horizontal) old.copy(x = bounded) else old.copy(y = bounded)
+            val settings = channel.settings.toPersistentList().set(pad, next)
+            current.copy(channels = current.channels.set(voice, channel.copy(settings = settings)))
+        } ?: return@flow
+        val channel = patch.channels[voice]
+        pureData.changeSetting(channel.name, channel.settings[pad], previous)
+        emit(VoiceSettingsResult(patch.channels))
+    }
+
+    // Both destinations may belong to one stored setting or to two different settings.
+    // Publish one draft and send only the changed axes, preserving all other knob edits.
+    private fun moveDrumPad(action: MoveDrumPadAction, revision: Long?): Flow<Result> = flow {
+        val voice = action.channel
+        val (x, y) = action.position
+        if (voice !in 0..5 || x !in 0f..1f || y !in 0f..1f) return@flow
+        val axes = action.axes
+        lateinit var before: Channel
+        val patch = patchRepository.updateDraft(revision) { current ->
+            if (current.selectedChannel != voice) return@updateDraft null
+            before = current.channels[voice]
+            if (current.performance.tracks[voice].drumAxes(before.settings) != axes) return@updateDraft null
+            val settings = before.settings.toPersistentList().builder()
+            var changed = false
+            for (i in settings.indices) {
+                val old = settings[i]
+                val horizontal = when (old.hIndex) {
+                    axes.x -> x
+                    axes.y -> y
+                    else -> old.x
+                }
+                val vertical = when (old.vIndex) {
+                    axes.x -> x
+                    axes.y -> y
+                    else -> old.y
+                }
+                if (horizontal != old.x || vertical != old.y) {
+                    settings[i] = old.copy(x = horizontal, y = vertical)
+                    changed = true
+                }
+            }
+            if (!changed) return@updateDraft null
+            current.copy(channels = current.channels.set(voice, before.copy(settings = settings.build())))
+        } ?: return@flow
+        patch.channels[voice].settings.forEachIndexed { index, setting ->
+            val old = before.settings[index]
+            if (setting !== old) pureData.changeSetting(before.name, setting, old.position)
+        }
         emit(VoiceSettingsResult(patch.channels))
     }
 
     private fun changeEffects(action: ChangeEffectsAction, revision: Long?): Flow<EffectsResult> = flow {
+        lateinit var before: Patch
         val updated = patchRepository.updateDraft(revision) { patch ->
+            before = patch
             val value = action.value.coerceIn(0f, 1f)
             if (action.parameter == -1) {
                 val channel = patch.channels.getOrNull(action.channel) ?: return@updateDraft null
@@ -1279,8 +1582,13 @@ class MachineProcessor(
                 patch.copy(effects = patch.effects.withParameter(action.effect.panel, action.parameter, value))
             }
         } ?: return@flow
-        pureData.changeEffects(updated)
-        val send = if (action.parameter == -1) updated.channels[action.channel].voiceSends() else null
+        val send = if (action.parameter == -1) {
+            pureData.changeSend(before, updated, action.channel, action.effect)
+            updated.channels[action.channel].voiceSends()
+        } else {
+            pureData.changeEffects(updated)
+            null
+        }
         emit(EffectsResult(updated.effects, action.channel, send))
     }
 
@@ -1299,12 +1607,13 @@ class MachineProcessor(
             }
     }
 
-    private fun changeTempo(edit: ChangeTempoAction, revision: Long?): Flow<Result> = flowOf(edit)
+    private fun changeTempo(edit: ChangeTempoAction, revision: Long?, committed: Boolean): Flow<Result> = flowOf(edit)
         .modifyPatch(revision) { action, patch ->
             patch.copy(tempo = action.tempo)
         }
         .sendToPureData { pwa ->
             pureData.changeTempoAndEffects(pwa.patch)
+            if (committed) updatePlaybackInfo()
         }
         .computeResult { pwa ->
             ChangeTempoResult(pwa.patch.tempo)
@@ -1462,7 +1771,7 @@ class MachineProcessor(
                     }
                     pureData.clearRecallTails()
                 } else if (pwa.action.settings.soundEnabled) {
-                    pureData.sendBassSound(pwa.patch.performance.bass.values)
+                    pureData.sendBassSound(pwa.patch.performance.bass)
                 }
             }
             .computeResult { pwa ->
@@ -1470,7 +1779,8 @@ class MachineProcessor(
                     return@computeResult ChangeSequenceResult(random.nextInt(), pwa.patch.sequence)
                 }
                 if (pwa.action.randomizesOnlyPan) {
-                    return@computeResult RandomizePanResult(pwa.patch.channels.map { it.pan }, random.nextInt())
+                    advanceEditorDraws(1)
+                    return@computeResult RandomizePanResult(pwa.patch.channels.map { it.pan })
                 }
                 val channel = pwa.patch.channel
                 ChangePatchResult(
@@ -1479,11 +1789,9 @@ class MachineProcessor(
                     effects = pwa.patch.effects,
                     voiceSends = pwa.patch.channels.map { it.voiceSends() },
                     performance = pwa.patch.performance,
-                    sequenceId = random.nextInt(),
+                    sequenceId = random.nextInt().also { advanceEditorDraws(2) },
                     sequence = pwa.patch.sequence,
-                    panId = random.nextInt(),
                     pan = channel.pan,
-                    settingId = random.nextInt(),
                     position = channel.setting.position,
                     bassGate = pwa.patch.bassGate()
                 )

@@ -10,21 +10,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.progressSemantics
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -42,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.inset
@@ -51,19 +46,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import atrapos.dmach.BuildConfig
 import atrapos.dmach.R
-import atrapos.dmach.core.CoreDialog
-import atrapos.dmach.core.LightButton
-import atrapos.dmach.core.LightMediumText
 import atrapos.dmach.data.FocusEffect
 import atrapos.dmach.machine.ExportSession
 import atrapos.dmach.playback.ExportQuality
 import atrapos.dmach.playback.RenderSnapshot
 import atrapos.dmach.playback.RenderedWave
-import atrapos.dmach.theme.AppTheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -225,23 +215,20 @@ fun ExportDialog(
         pending = destination
     }
 
-    CoreDialog(
+    MenuDialog(
+        title = stringResource(R.string.export_wave_file),
         onDismiss = { if (canDismiss) onDismiss() },
-        properties = DialogProperties(dismissOnBackPress = canDismiss, dismissOnClickOutside = canDismiss)
+        dismissible = canDismiss
     ) {
         Column(
-            modifier.fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.shapes.medium)
-                .verticalScroll(rememberScrollState())
-                .padding(AppTheme.dimens.paddingLarge),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                LightMediumText(text = stringResource(R.string.export_wave_file))
                 if (bypassedEffects != 0) {
                     val excluded = remember(bypassedEffects) {
                         FocusEffect.entries.filter { bypassedEffects and it.bypassBit != 0 }
@@ -273,7 +260,7 @@ fun ExportDialog(
                         )
                     }
                 }
-                HorizontalDivider(thickness = 1.dp, color = Color.Black)
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -337,16 +324,14 @@ fun ExportDialog(
                         textAlign = TextAlign.Center
                     )
                     RenderingSpinner()
-                    ElevatedButton(
+                    MenuAction(
+                        text = stringResource(R.string.cancel),
                         onClick = {
                             pending = null
                             session.cancelRender()
                         },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) {
-                        Text(stringResource(R.string.cancel), textAlign = TextAlign.Center)
-                    }
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             } else if (status != null) {
                 Column(
@@ -371,8 +356,8 @@ fun ExportDialog(
                 }
             } else {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LightButton(stringResource(R.string.save), { request(ExportDestination.SAVE) }, Modifier.weight(1f))
-                    LightButton(stringResource(R.string.share), {
+                    MenuAction(stringResource(R.string.save), { request(ExportDestination.SAVE) }, Modifier.weight(1f))
+                    MenuAction(stringResource(R.string.share), {
                         request(ExportDestination.SHARE)
                     }, Modifier.weight(1f))
                 }

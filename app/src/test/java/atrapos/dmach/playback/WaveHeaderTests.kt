@@ -62,6 +62,23 @@ class WaveHeaderTests {
     }
 
     @Test
+    fun finalizedTailMatchesStandaloneForPaddedSilentExactAndCappedFiles() = runBlocking {
+        val rate = 48000
+        for (seconds in 2..4) {
+            val file = folder.newFile().apply { writeBytes(streamingWaveBytes(true, rate * 6 * seconds)) }
+            val layout = file.finalizeWaveHeader()
+            val before = file.readBytes()
+            val reference = folder.newFile().apply { writeBytes(before) }
+            val capped = file.trimWaveTailFrames(rate.toLong(), 0.0, layout)
+            assertThat(capped).isEqualTo(seconds < 3)
+            assertThat(reference.trimWaveTail(1000)).isEqualTo(capped)
+            assertThat(file.readBytes()).isEqualTo(reference.readBytes())
+            if (seconds <= 3) assertThat(file.readBytes()).isEqualTo(before)
+            assertThat(layout.dataBytes).isEqualTo(rate * 6L * seconds)
+        }
+    }
+
+    @Test
     fun paddedStreamingFileSurvivesMaxValidationTailTrimmingAndNormalConversion() = runBlocking {
         val file = folder.newFile().apply { writeBytes(streamingWaveBytes(true, 48000 * 6 * 4)) }
         val initial = file.finalizeWaveHeader()
@@ -69,7 +86,7 @@ class WaveHeaderTests {
         assertThat(initial.dataOffset).isEqualTo(56L)
         assertThat(initial.dataBytes).isEqualTo(48000L * 6 * 4)
 
-        file.trimWaveTail(1000)
+        file.trimWaveTail(1000, finalizedLayout = initial)
         val trimmed = RandomAccessFile(file, "r").use { it.readPcmLayout() }
         assertThat(trimmed.dataOffset).isEqualTo(initial.dataOffset)
         assertThat(trimmed.dataBytes).isEqualTo(48000L * 6 * 3)

@@ -41,7 +41,7 @@ class PatchRepositoryTests {
                 repository.updatePatch { it.copy(tempo = Tempo(137)) }
             }
 
-            repository.activePatch().first()
+            repository.activePatchWithSource().first()
 
             assertThat(update.await().tempo).isEqualTo(Tempo(137))
             assertThat(repository.unsavedPatch().tempo).isEqualTo(Tempo(137))
@@ -65,7 +65,7 @@ class PatchRepositoryTests {
             repository.unsavedPatch()
         }
 
-        val activePatch = repository.activePatch().first()
+        val activePatch = repository.activePatchWithSource().first().first
 
         assertThat(unsavedPatch.await()).isEqualTo(activePatch)
     }
@@ -73,14 +73,14 @@ class PatchRepositoryTests {
     @Test
     fun cancelingPresetScreenAndReobservingActivePatchPreservesAllEdits() = runBlocking {
         val repository = PatchRepository(TestPatchDao())
-        val saved = repository.activePatch().first()
+        val saved = repository.activePatchWithSource().first().first
         val draft = editedPatch(saved)
         repository.acceptPatch(draft)
 
         PatchProcessor(repository)(flowOf(LoadAction, DismissAction)).toList()
 
         assertThat(repository.unsavedPatch()).isEqualTo(draft)
-        assertThat(repository.activePatch().first()).isEqualTo(draft)
+        assertThat(repository.activePatchWithSource().first().first).isEqualTo(draft)
         assertThat(repository.unsavedPatch()).isEqualTo(draft)
     }
 
@@ -89,22 +89,25 @@ class PatchRepositoryTests {
         val initial = TestPatchDao().patch
         val effects = initial.effects.copy(modal = initial.effects.modal.copy(tune = 180, rememberedPitch = 127))
         val dao = mock<PatchDao>()
-        whenever(dao.getActivePatch()).thenReturn(initial.copy(effects = effects).toEntity(initial.title))
+        val row = initial.copy(effects = effects).toEntity(initial.title)
+        whenever(dao.getActivePatch()).thenReturn(row)
+        whenever(dao.findPatch(initial.title, initial.bank)).thenReturn(row)
+        whenever(dao.selectPatch(initial.title, initial.bank)).thenReturn(1)
         whenever(dao.observeActivePatchExists()).thenReturn(flowOf(true))
         val repository = PatchRepository(dao)
-        val saved = repository.activePatch().first()
+        val saved = repository.activePatchWithSource().first().first
         val restored = saved.effects.withParameter("MODAL", 5, .5f).withParameter("MODAL", 5, 0f)
         val lfos = saved.performance.lfos.mapIndexed { index, lfo -> lfo.copy(seed = index + 1) }
         val draft = saved.copy(effects = restored, performance = saved.performance.copy(lfos = lfos))
         repository.acceptPatch(draft)
-        assertThat(repository.hasUnsavedChanges()).isFalse()
         assertThat(repository.unsavedPatch().effects.modal.rememberedPitch).isEqualTo(180)
+        assertThat(repository.selectIfClean(saved.title, saved.bank)).isNull()
 
         repository.acceptPatch(draft.copy(effects = restored.withParameter("MODAL", 1, 0f)))
-        assertThat(repository.hasUnsavedChanges()).isTrue()
+        assertThat(repository.selectIfClean(saved.title, saved.bank)).isEqualTo(saved.bank)
         val changed = lfos.toMutableList().apply { this[0] = first().copy(seed = 2) }
         repository.acceptPatch(draft.copy(performance = draft.performance.copy(lfos = changed)))
-        assertThat(repository.hasUnsavedChanges()).isTrue()
+        assertThat(repository.selectIfClean(saved.title, saved.bank)).isEqualTo(saved.bank)
     }
 
     @Test
@@ -118,14 +121,14 @@ class PatchRepositoryTests {
         val draft = editedPatch(saved)
         var firstEmission = true
 
-        val observed = repository.activePatch().onEach {
+        val observed = repository.activePatchWithSource().onEach {
             if (firstEmission) {
                 firstEmission = false
                 repository.acceptPatch(draft)
             }
         }.toList()
 
-        assertThat(observed).containsExactly(saved)
+        assertThat(observed).containsExactly(saved to repository.draftRevision)
         assertThat(repository.unsavedPatch()).isEqualTo(draft)
     }
 
@@ -148,7 +151,10 @@ class PatchRepositoryTests {
         )
         repository = PatchRepository(dao)
 
-        assertThat(repository.activePatch().toList()).containsExactly(saved, saved).inOrder()
+        val observed = repository.activePatchWithSource().toList()
+        assertThat(observed.map { it.first }).containsExactly(saved, saved).inOrder()
+        assertThat(observed.last().second).isGreaterThan(observed.first().second)
+        assertThat(observed.last().second).isEqualTo(repository.draftRevision)
     }
 
     @Test
@@ -167,12 +173,12 @@ class PatchRepositoryTests {
     @Test
     fun explicitlySelectingTheSamePresetStillLoadsItsSavedValues() = runBlocking {
         val repository = PatchRepository(TestPatchDao())
-        val saved = repository.activePatch().first()
+        val saved = repository.activePatchWithSource().first().first
         repository.acceptPatch(editedPatch(saved))
 
         repository.selectPatch(saved.title, saved.bank)
 
-        assertThat(repository.activePatch().first()).isEqualTo(saved)
+        assertThat(repository.activePatchWithSource().first().first).isEqualTo(saved)
         assertThat(repository.unsavedPatch()).isEqualTo(saved)
     }
 
@@ -191,22 +197,22 @@ class PatchRepositoryTests {
             1
         }
         val repository = PatchRepository(dao)
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
 
         assertThat(repository.selectPatch(factory.title, factory.bank)).isEqualTo(1)
         assertThat(repository.unsavedPatch()).isEqualTo(factory)
-        assertThat(repository.hasUnsavedChanges()).isFalse()
+        assertThat(repository.selectIfClean(factory.title, factory.bank)).isNull()
         val draft = factory.copy(tempo = Tempo(147))
         repository.acceptPatch(draft)
-        assertThat(repository.activePatch().first()).isEqualTo(draft)
-        assertThat(repository.hasUnsavedChanges()).isTrue()
+        assertThat(repository.activePatchWithSource().first().first).isEqualTo(draft)
+        assertThat(repository.selectIfClean(factory.title, factory.bank)).isEqualTo(factory.bank)
 
         repository.selectPatch(factory.title, factory.bank)
         assertThat(repository.unsavedPatch()).isEqualTo(factory)
-        assertThat(repository.hasUnsavedChanges()).isFalse()
+        assertThat(repository.selectIfClean(factory.title, factory.bank)).isNull()
 
         current = entity.copy(tempo = 155)
-        assertThat(repository.activePatch().first().tempo).isEqualTo(Tempo(155))
+        assertThat(repository.activePatchWithSource().first().first.tempo).isEqualTo(Tempo(155))
     }
 
     @Test
@@ -224,7 +230,9 @@ class PatchRepositoryTests {
 
         assertThat(result).isEqualTo(LoadResult(saved.title))
         assertThat(repository.unsavedPatch()).isEqualTo(saved)
-        assertThat(repository.hasUnsavedChanges()).isFalse()
+        whenever(dao.findPatch(saved.title, saved.bank)).thenReturn(saved.toEntity(saved.title))
+        whenever(dao.selectPatch(saved.title, saved.bank)).thenReturn(1)
+        assertThat(repository.selectIfClean(saved.title, saved.bank)).isNull()
         verify(dao, never()).internalReplacePatch(any())
     }
 
@@ -239,7 +247,7 @@ class PatchRepositoryTests {
         whenever(dao.findPatch("Untitled", PatchBank.USER)).thenReturn(expected.copy(tempo = 138))
         whenever(dao.internalReplacePatch(any())).thenReturn(1L)
         val repository = PatchRepository(dao)
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
 
         repeat(2) { repository.snapshotWorkingPatch() }
         verify(dao, never()).internalReplacePatch(any())
@@ -275,14 +283,14 @@ class PatchRepositoryTests {
             1
         }
         val repository = PatchRepository(dao)
-        repository.activePatch().first()
+        repository.activePatchWithSource().first()
         val draft = factory.copy(tempo = Tempo(147), swing = Swing(31))
         repository.acceptPatch(draft)
         assertThat(repository.deletePatch(factory.title, factory.bank)).isEqualTo(1)
         val expected = draft.copy(title = "Untitled", bank = PatchBank.USER)
         assertThat(repository.unsavedPatch()).isEqualTo(expected)
-        assertThat(repository.activePatch().first()).isEqualTo(expected)
-        assertThat(repository.hasUnsavedChanges()).isTrue()
+        assertThat(repository.activePatchWithSource().first().first).isEqualTo(expected)
+        assertThat(repository.selectIfClean("init", PatchBank.USER)).isEqualTo(PatchBank.USER)
     }
 
     private fun editedPatch(saved: Patch): Patch = saved.copy(

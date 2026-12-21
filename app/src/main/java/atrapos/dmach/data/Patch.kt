@@ -25,6 +25,35 @@ data class Patch(
     val presetKey: PresetKey get() = PresetKey(bank, title)
     val channel: Channel = channels.getOrElse(selectedChannel) { Channel.NONE }
 
+    internal fun deletePage(page: Int): Patch {
+        require(steps.canDeletePage(page))
+        val last = (steps.value - 1) / PAGE_STEPS
+        val hits = sequence.builder()
+        var expression = performance.expression
+        // Move whole pages, including expression on silent steps. Leave later hidden pages intact.
+        for (destination in page..last) {
+            val clear = destination == last
+            repeat(GROUPS) { group ->
+                val start = group * STEPS + destination * PAGE_STEPS
+                repeat(PAGE_STEPS) { offset ->
+                    val index = start + offset
+                    hits[index] = if (clear) 0 else sequence[index + PAGE_STEPS]
+                }
+            }
+            expression = if (clear) {
+                expression.pastePage(StepExpression.initial(), 0, destination)
+            } else {
+                expression.pastePage(performance.expression, destination + 1, destination)
+            }
+        }
+        val length = when {
+            last == 0 -> steps
+            page == last -> Steps(last * PAGE_STEPS)
+            else -> Steps(steps.value - PAGE_STEPS)
+        }
+        return copy(sequence = hits.build(), steps = length, performance = performance.copy(expression = expression))
+    }
+
     companion object {
         const val STEPS = 64
         const val PAGE_STEPS = 16
@@ -68,12 +97,3 @@ fun Patch.withSelectedSetting(selectedSetting: Int): Patch = copy(
         if (ch == channel) ch.copy(selectedSetting = selectedSetting) else ch
     }.toPersistentList()
 )
-
-fun Patch.withPosition(position: Position): Patch {
-    val target = channels.getOrNull(selectedChannel) ?: return this
-    val index = target.selectedSetting
-    val original = target.settings.getOrNull(index) ?: return this
-    if (original.x == position.x && original.y == position.y) return this
-    val settings = target.settings.toPersistentList().set(index, original.copy(x = position.x, y = position.y))
-    return copy(channels = channels.set(selectedChannel, target.copy(settings = settings)))
-}

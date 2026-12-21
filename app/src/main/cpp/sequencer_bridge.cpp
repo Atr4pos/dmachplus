@@ -12,6 +12,7 @@ std::atomic<uint32_t> revision{0};
 std::atomic<uint64_t> ratchetMillis[8]{};
 std::atomic<uint64_t> positions{0};
 std::atomic<uint64_t> tickMillis{0};
+std::atomic<uint32_t> intervalMicros{0};
 std::atomic<uint32_t> laneHits{0};
 }
 
@@ -25,7 +26,7 @@ void publishRatchetHit(int channel) {
     ratchetMillis[channel].store(monotonicMillis(), std::memory_order_relaxed);
 }
 
-void publishPlayhead(int globalStep, uint64_t lanes, uint8_t hits, uint8_t boundaryRepeats) {
+void publishPlayhead(int globalStep, uint64_t lanes, uint8_t hits, uint8_t boundaryRepeats, double durationMs) {
     const auto millis = monotonicMillis();
     ++revision;
     if (globalStep < 0) {
@@ -38,6 +39,7 @@ void publishPlayhead(int globalStep, uint64_t lanes, uint8_t hits, uint8_t bound
     }
     positions.store((uint64_t(globalStep + 1) << 48) | lanes);
     tickMillis.store(millis);
+    intervalMicros.store(static_cast<uint32_t>(durationMs * 1000. + .5));
     laneHits.store(hits);
     ++revision;
 }
@@ -46,18 +48,19 @@ extern "C" JNIEXPORT void JNICALL
 Java_atrapos_dmach_playback_NativeSequencer_sample(JNIEnv* env, jobject, jlongArray snapshot) {
     // On contention the caller keeps its previous complete snapshot for this frame.
     const auto before = revision.load();
-    if (before & 1u) return;
+    if (!snapshot || (before & 1u)) return;
     const auto length = env->GetArrayLength(snapshot);
-    if (length < 2) return;
+    if (length != 3 && length != 11) return;
     jlong values[11]{
         static_cast<jlong>(positions.load()),
         static_cast<jlong>(tickMillis.load())
     };
-    if (length >= 11) values[10] = laneHits.load();
-    const int count = length >= 11 ? 11 : length >= 10 ? 10 : 2;
-    if (count >= 10) {
+    if (length == 3) {
+        values[2] = intervalMicros.load();
+    } else {
+        values[10] = laneHits.load();
         for (int i = 0; i < 8; ++i) values[2 + i] = ratchetMillis[i].load();
     }
     if (revision.load() != before) return;
-    env->SetLongArrayRegion(snapshot, 0, count, values);
+    env->SetLongArrayRegion(snapshot, 0, length, values);
 }

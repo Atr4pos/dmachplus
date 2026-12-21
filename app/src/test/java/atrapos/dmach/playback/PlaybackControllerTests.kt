@@ -2,6 +2,7 @@ package atrapos.dmach.playback
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.LifecycleOwner
@@ -28,6 +29,7 @@ import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoInteractions
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.whenever
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
@@ -240,6 +242,20 @@ class PlaybackControllerTests {
     }
 
     @Test
+    fun serviceFailureStillAttemptsPdStopAndDistinguishesRejection(): Unit = runBlocking {
+        val services = mock(Context::class.java)
+        val failure = IllegalStateException("service")
+        whenever(services.stopService(any())).thenThrow(failure)
+        val controller = PlaybackController(services, kortholt, pureData, exporter, audioFocus, this)
+        ReflectionHelpers.setField(controller, "serviceRequested", true)
+        assertThat(runCatching { controller.stopPlayback() }.exceptionOrNull()).isSameInstanceAs(failure)
+        org.mockito.Mockito.doThrow(IllegalStateException("Pd")).`when`(pureData).stopPlayback()
+        val rejection = runCatching { controller.stopPlayback() }.exceptionOrNull()
+        assertThat(rejection).isInstanceOf(PlaybackController.StopRejected::class.java)
+        verify(pureData, times(2)).stopPlayback()
+    }
+
+    @Test
     fun teardownContinuesPastServiceAndPdFailuresAndRetainsFailedPatchClose(): Unit = runBlocking {
         val serviceContext = mock(Context::class.java)
         whenever(serviceContext.stopService(any())).thenThrow(IllegalStateException("service"))
@@ -373,8 +389,11 @@ class PlaybackControllerTests {
         controller.startPlayback()
         controller.updateInfo("First", Tempo(120))
         verify(services).startForegroundService(any())
-        val result = runCatching { controller.updateInfo("First", Tempo(121)) }
-        assertThat(result.exceptionOrNull()).isSameInstanceAs(failure)
+        controller.updateInfo("First", Tempo(121))
+        val pending = coroutineContext.job.children.toList()
+        withTimeout(5000) { pending.joinAll() }
+        verify(services, times(3)).startForegroundService(any())
+        assertThat(controller.notificationFailed.value).isFalse()
         controller.updateInfo("First", Tempo(121))
         controller.updateInfo("First", Tempo(121))
         controller.updateInfo("Second", Tempo(121))
@@ -382,6 +401,58 @@ class PlaybackControllerTests {
         controller.stopPlayback()
         controller.startPlayback()
         verify(services, times(5)).startForegroundService(any())
+    }
+
+    @Test
+    fun persistentRefreshFailureKeepsPlaybackAndAllowsMetadataOnlyRetry(): Unit = runBlocking {
+        val services = mock(Context::class.java)
+        val accepted = ComponentName(context, PlaybackService::class.java)
+        whenever(services.startForegroundService(any()))
+            .thenReturn(accepted)
+            .thenThrow(IllegalStateException("Refresh failed"))
+            .thenReturn(null)
+            .thenReturn(accepted)
+        val controller = PlaybackController(services, kortholt, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        controller.updateInfo("First", Tempo(123))
+        controller.startPlayback()
+        controller.updateInfo("Renamed", Tempo(137))
+        controller.updateInfo("Renamed", Tempo(137))
+        val pending = coroutineContext.job.children.toList()
+        withTimeout(5000) { pending.joinAll() }
+        assertThat(controller.notificationFailed.value).isTrue()
+        assertThat(controller.consumePlaybackFailure()).isFalse()
+        controller.retryNotification()
+        controller.retryNotification()
+        assertThat(controller.notificationFailed.value).isFalse()
+        verify(services, never()).stopService(any())
+        val submissions = argumentCaptor<Intent>()
+        verify(services, times(4)).startForegroundService(submissions.capture())
+        assertThat(submissions.lastValue.getStringExtra("TITLE")).isEqualTo("Renamed")
+        assertThat(submissions.lastValue.getStringExtra("TEMPO")).isEqualTo("137 BPM")
+        controller.stopPlayback()
+    }
+
+    @Test
+    fun revertingMetadataCancelsRetryAndRetainsLastSuccessfulSubmission(): Unit = runBlocking {
+        val services = mock(Context::class.java)
+        val accepted = ComponentName(context, PlaybackService::class.java)
+        whenever(services.startForegroundService(any())).thenReturn(accepted).thenReturn(null).thenReturn(accepted)
+        val controller = PlaybackController(services, kortholt, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        controller.updateInfo("First", Tempo(123))
+        controller.startPlayback()
+        controller.updateInfo("Renamed", Tempo(137))
+        controller.updateInfo("First", Tempo(123))
+        val pending = coroutineContext.job.children.toList()
+        withTimeout(5000) { pending.joinAll() }
+        verify(services, times(2)).startForegroundService(any())
+        assertThat(controller.notificationFailed.value).isFalse()
+        controller.stopPlayback()
     }
 
     @Test

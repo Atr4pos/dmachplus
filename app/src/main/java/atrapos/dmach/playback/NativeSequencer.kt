@@ -11,8 +11,10 @@ enum class RatchetCommand {
     VOICE_RELEASE,
     RATE,
     CLEAR,
-    RANDOM_START,
-    RANDOM_END,
+
+    // Retired RND switch commands. Preserve all following JNI ordinals.
+    RESERVED_8,
+    RESERVED_9,
     ROOT_PRESS,
     ROOT_RELEASE,
     ROOT_TAP,
@@ -35,8 +37,9 @@ object NativeSequencer {
     external fun registerPerformance(): Boolean
     external fun benchmark(begin: Boolean): LongArray?
 
-    // [packed lane positions and global step + 1, monotonic tick time in milliseconds]
-    // LIVE appends eight ratchet timestamps and the triggered lane mask for this tick.
+    // Both formats start with packed lanes/global step + 1 and monotonic tick time (ms).
+    // Length 3 adds the step interval (µs). LIVE length 11 adds eight ratchet times and the hit mask.
+    // Other lengths and contended reads leave the previous snapshot untouched.
     external fun sample(snapshot: LongArray)
     external fun liveBend(channel: Int, cents: Float)
 

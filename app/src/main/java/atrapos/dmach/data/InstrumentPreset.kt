@@ -57,7 +57,7 @@ data class InstrumentPreset(
     /** Validate capacity before constructing any replacement; callers publish atomically. */
     fun applyTo(patch: Patch): Patch {
         val remaining = patch.performance.lfos.map { lfo ->
-            lfo.copy(routes = lfo.routes.filterNot { owns(it, channel) }).withValidRoutes()
+            lfo.withValidRoutes { owns(it, channel) }
         }
         val available = remaining.indices.filter { remaining[it].routes.isEmpty() }.toMutableList()
         val incoming = lfos.map { it.sourceIndex to it.toShared(channel) }.filter { it.second.routes.isNotEmpty() }
@@ -126,10 +126,16 @@ data class InstrumentPreset(
                 }
             }.toPersistentList(),
             performance = patch.performance.copy(
-                synth = retro?.let {
-                    patch.performance.synth.copy(values = SynthControls.withFilterDefaults(it))
-                } ?: patch.performance.synth,
-                bass = bass?.toBass() ?: patch.performance.bass,
+                synth = if (retro != null) {
+                    patch.performance.synth.copy(values = validatedControls)
+                } else {
+                    patch.performance.synth
+                },
+                bass = if (bass != null) {
+                    BassSynth(validatedControls, bass.independentBands)
+                } else {
+                    patch.performance.bass
+                },
                 lfos = recalledLfos
             )
         )
@@ -159,7 +165,11 @@ data class InstrumentPreset(
                 title = title,
                 bank = bank,
                 retro = patch.performance.synth.values.takeIf { bank == RETRO },
-                bass = if (bank == BASS) InstrumentBass(patch.performance.bass.values, 3) else null,
+                bass = if (bank == BASS) {
+                    with(patch.performance.bass) { InstrumentBass(values, BassControls.REVISION, independentBands) }
+                } else {
+                    null
+                },
                 pitch = if (bank == BASS) value(0) else null,
                 gain = if (bank == BASS) value(9) else null,
                 pan = voice.pan.value,
@@ -194,11 +204,12 @@ data class InstrumentPreset(
 @Serializable
 data class InstrumentBass(
     val values: List<Float>,
-    val revision: Int
+    val revision: Int,
+    val independentBands: Boolean = false
 ) {
     fun toBass(): BassSynth {
-        require(revision in 2..3)
-        return BassSynth(if (revision == 2) BassControls.upgradeFilterType(values) else values)
+        require(revision in 2..BassControls.REVISION)
+        return BassSynth(BassControls.upgrade(values, revision), independentBands)
     }
 }
 

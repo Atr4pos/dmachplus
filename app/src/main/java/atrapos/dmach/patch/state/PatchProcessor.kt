@@ -4,6 +4,7 @@ import atrapos.dmach.data.InstrumentPreset
 import atrapos.dmach.db.InstrumentRepository
 import atrapos.dmach.db.PatchBank
 import atrapos.dmach.db.PatchRepository
+import atrapos.dmach.playback.PlaybackController
 import atrapos.dmach.settings.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -17,7 +18,8 @@ class PatchProcessor(
     private val patchRepository: PatchRepository,
     private val settingsRepository: SettingsRepository? = null,
     private val instruments: InstrumentRepository? = null,
-    private val initialBank: String? = null
+    private val initialBank: String? = null,
+    private val playbackController: PlaybackController? = null
 ) : (Flow<Action>) -> Flow<Result> {
 
     private var pendingLoad: Pair<String, String>? = null
@@ -137,6 +139,7 @@ class PatchProcessor(
                 check(checkNotNull(instruments).save(it.instrument, overwrite = true)) { "Preset overwrite failed" }
             } else {
                 check(patchRepository.replacePatch(it.title, it.bank) > 0) { "Preset overwrite failed" }
+                updatePlaybackInfo()
             }
             finishPendingLoad() ?: ConfirmOverwriteResult
         }
@@ -154,12 +157,12 @@ class PatchProcessor(
                 patchRepository.deletePatch(it.title, it.bank)
             }
             check(deleted > 0) { "Preset deletion failed" }
-            val changed = source != patchRepository.draftRevision
-            if (changed) {
+            val cancelPending = source != patchRepository.draftRevision || pendingLoad == (it.title to it.bank)
+            if (cancelPending) {
                 pendingLoad = null
                 pendingOverwrite = null
             }
-            ConfirmDeleteResult(patchRepository.unsavedPatch().title, changed)
+            ConfirmDeleteResult(patchRepository.unsavedPatch().title, cancelPending)
         }
     }
 
@@ -182,6 +185,7 @@ class PatchProcessor(
                     patchRepository.insertPatch(saveTitle, bank)
                 }
                 pendingOverwrite = if (saved) null else OverwriteTarget(saveTitle, bank, instrument)
+                if (saved && instrument == null) updatePlaybackInfo()
                 if (saved) finishPendingLoad()?.let { return@computeResult it }
                 SavePatchResult(!saved, saveTitle, bank)
             }
@@ -216,6 +220,10 @@ class PatchProcessor(
         val workingBank = patchRepository.selectIfClean(title, bank)
         pendingLoad = if (workingBank == null) null else title to bank
         return workingBank
+    }
+
+    private suspend fun updatePlaybackInfo() {
+        patchRepository.workingPatch?.let { playbackController?.updateInfo(it.title, it.tempo) }
     }
 
     // A final machine edit may have arrived just after the save committed.

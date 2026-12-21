@@ -5,6 +5,10 @@ import atrapos.dmach.data.mutedSequence
 import atrapos.dmach.util.StartupDiagnostics
 import net.simno.kortholt.Kortholt
 
+internal interface AxisSink {
+    fun sendAxis(channel: Int, parameter: Int, value: Float)
+}
+
 internal interface PresetSink {
     fun commitPreset(names: Array<String>, sizes: IntArray, values: FloatArray, edit: Boolean)
 }
@@ -70,12 +74,12 @@ internal fun PureData.recallInstrument(patch: Patch, channel: Int) = commitBatch
     when (channel) {
         7 -> {
             synthNotes(emptyList(), false)
-            patch.performance.synth.values.forEachIndexed { id, value -> changeSynthParameter(id, value) }
+            sendSynthSound(patch.performance.synth.values)
         }
         6 -> {
             bassTouches(emptyList())
             bassNotes(emptyList())
-            sendBassSound(patch.performance.bass.values)
+            sendBassSound(patch.performance.bass)
             for (setting in voice.settings) {
                 if (setting.hIndex == 0 || setting.vIndex == 9) changeSetting("bas", setting)
             }

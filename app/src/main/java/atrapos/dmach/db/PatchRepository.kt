@@ -39,9 +39,11 @@ import kotlinx.serialization.builtins.SetSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
-class PatchRepository(
+class PatchRepository internal constructor(
+    private val decode: suspend PatchEntity.() -> Patch,
     private val patchDao: suspend () -> PatchDao
 ) {
+    constructor(patchDao: suspend () -> PatchDao) : this({ toPatch() }, patchDao)
     constructor(dao: PatchDao) : this({ dao })
 
     private val unsavedPatch = MutableStateFlow<Patch?>(null)
@@ -93,7 +95,7 @@ class PatchRepository(
             val existing = patchDao().findPatch("Untitled", PatchBank.USER)
             val working = unsavedPatch.value ?: run {
                 // Navigation can restore the browser before the machine subscribes.
-                val saved = checkNotNull(patchDao().getActivePatch()) { "No active preset" }.toPatch()
+                val saved = checkNotNull(patchDao().getActivePatch()) { "No active preset" }.decode()
                 restoreSavedPatch(saved)
                 // Leave the previous browser session's recovery copy available for explicit load.
                 if (existing != null) return@withLock
@@ -108,14 +110,9 @@ class PatchRepository(
             )
             if (snapshot != existing) patchDao().internalReplacePatch(snapshot)
             if (lastSavedPatch?.title == "Untitled" && lastSavedPatch?.bank == PatchBank.USER) {
-                lastSavedPatch = snapshot.toPatch()
+                lastSavedPatch = snapshot.decode()
             }
         }
-    }
-
-    suspend fun hasUnsavedChanges(): Boolean {
-        unsavedPatch()
-        return patchMutex.withLock { hasUnsavedChangesLocked() }
     }
 
     private suspend fun hasUnsavedChangesLocked(): Boolean {
@@ -153,8 +150,6 @@ class PatchRepository(
     }
         .distinctUntilChanged()
         .map { rows -> rows.map { PresetEntry(it.title, it.bank, it.swing, it.tempo, it.steps) } }
-
-    fun presetInfo(): Flow<PresetInfo> = presetInfoWithSource().map { it.first }.distinctUntilChanged()
 
     internal fun presetInfoWithSource(): Flow<Pair<PresetInfo, Long>> = unsavedPatch
         .filterNotNull()
@@ -206,8 +201,6 @@ class PatchRepository(
         performance
     }
 
-    fun activePatch(): Flow<Patch> = activePatchWithSource().map { it.first }
-
     fun activePatchWithSource(): Flow<Pair<Patch, Long>> = flow {
         emitAll(patchDao().observeActivePatchExists())
     }
@@ -225,7 +218,7 @@ class PatchRepository(
                 val saved = if (entity == observedEntity) {
                     checkNotNull(observedPatch)
                 } else {
-                    entity.toPatch().also {
+                    entity.decode().also {
                         observedPatch = it
                         observedEntity = entity
                     }
@@ -266,7 +259,7 @@ class PatchRepository(
 
     private suspend fun selectLocked(title: String, bank: String): Int {
         val entity = patchDao().findPatch(title, bank) ?: return 0
-        val patch = entity.toPatch()
+        val patch = entity.decode()
         val selected = patchDao().selectPatch(title, bank)
         if (selected > 0) {
             // Explicit loads reset the working copy and baseline in either bank,
@@ -292,7 +285,7 @@ class PatchRepository(
             val working = unsavedPatch()
             val keepDraft = target.active && hasUnsavedChangesLocked()
             val fallback = if (target.active) {
-                checkNotNull(patchDao().findPatch("init", PatchBank.USER)).toPatch()
+                checkNotNull(patchDao().findPatch("init", PatchBank.USER)).decode()
             } else {
                 null
             }
@@ -325,18 +318,13 @@ class PatchRepository(
         patchMutex.withLock {
             require(bank == PatchBank.USER || bank == PatchBank.FACTORY)
             val patch = unsavedPatch().toEntity(PatchBank.saveTitle(title, bank), bank)
-            val inserted = try {
-                patchDao().insertPatch(patch) != 0L
+            val committed = try {
+                patchDao().insertPatch(patch)
             } catch (_: SQLiteConstraintException) {
-                false
+                return@withLock false
             }
-            if (inserted) {
-                val saved = patch.toPatch()
-                baseline = saved
-                lastSavedPatch = saved
-                unsavedPatch.value = saved
-            }
-            inserted
+            acceptSaveLocked(committed)
+            true
         }
     }
 
@@ -344,15 +332,20 @@ class PatchRepository(
         unsavedPatch()
         patchMutex.withLock {
             val patch = unsavedPatch().toEntity(PatchBank.saveTitle(title, bank), bank)
-            val replaced = patchDao().replacePatch(patch)
-            if (replaced > 0) {
-                val saved = patch.toPatch()
-                baseline = saved
-                lastSavedPatch = saved
-                unsavedPatch.value = saved
-            }
-            replaced
+            val committed = patchDao().replacePatch(patch)
+            acceptSaveLocked(committed)
+            checkNotNull(committed.id).toLong()
         }
+    }
+
+    private suspend fun acceptSaveLocked(committed: PatchEntity) {
+        val saved = committed.decode()
+        // The observer still reads Room and compares every column, including ID and save order.
+        observedEntity = committed
+        observedPatch = saved
+        baseline = saved
+        lastSavedPatch = saved
+        unsavedPatch.value = saved
     }
 
     companion object {

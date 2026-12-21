@@ -1,383 +1,269 @@
 package atrapos.dmach.machine.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import atrapos.dmach.data.BassControl
 import atrapos.dmach.data.BassControls
-import atrapos.dmach.data.BassPitch
 import atrapos.dmach.data.BassSynth
-import atrapos.dmach.data.Position
 import atrapos.dmach.machine.state.Action
 import atrapos.dmach.machine.state.BassGainAction
 import atrapos.dmach.machine.state.BassParameterAction
 import atrapos.dmach.machine.state.BassPerformanceAction
-import atrapos.dmach.machine.state.BassTouchesAction
 import atrapos.dmach.machine.state.SelectSettingAction
-import atrapos.dmach.theme.AppTheme
 import kotlin.math.roundToInt
-import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.toPersistentList
+
+private val bassTabs = listOf("MIXER", "FILTER", "AMP + PLAY")
+private val bassParameters = BassControls.pages.flatMap { it.second }.associateBy { it.id }
+private val bassFilterLabels = BassControls.filterTypes.map { if (it == "HIGH") "HP" else it }
 
 @Composable
 fun BassPanel(
     bass: BassSynth,
-    settingId: Int,
-    position: Position?,
+    gain: Float,
     onAction: (Action) -> Unit,
     modifier: Modifier = Modifier,
-    debug: Boolean = false,
     menuHeight: Dp = 36.dp,
-    page: Int = -1,
+    page: Int = 0,
     source: Long = 0L,
     onPageChange: (Int) -> Unit = {}
 ) {
-    var scroll by remember { mutableFloatStateOf(0f) }
-    val firstNote = scroll.roundToInt().coerceIn(0, 35)
-    val scrollStep = with(LocalDensity.current) { 16.dp.toPx() }
-    var playPosition by remember(settingId) { mutableStateOf(position) }
-    var gain by remember(settingId) { mutableFloatStateOf(position?.y ?: .8f) }
     val currentAction by rememberUpdatedState(onAction)
-    var activeTouches by remember { mutableStateOf(emptyList<Position?>()) }
-    fun releaseTouches() {
-        if (activeTouches.isNotEmpty()) {
-            activeTouches = emptyList()
-            currentAction(BassTouchesAction(emptyList()))
-        }
-    }
-    DisposableEffect(Unit) {
+    LaunchedEffect(Unit) {
         currentAction(SelectSettingAction(0))
-        // Initialize the legacy flags once. This panel never enables either one.
         currentAction(BassPerformanceAction(false, false))
-        onDispose { releaseTouches() }
     }
-    // Machine handles pause. A new fretboard or allocation must also drop pending touches.
-    DisposableEffect(page, settingId, bass.values[31], bass.values[48], bass.values[49]) {
-        onDispose { releaseTouches() }
+    val editor = remember(bass, onAction) { BassEditor(bass, onAction) }
+    SynthEditor(bassTabs, page, onPageChange, menuHeight, modifier) { selected ->
+        key(source) {
+            when (selected) {
+                1 -> editor.Filter()
+                2 -> editor.AmpAndPlay(gain)
+                else -> editor.Mixer()
+            }
+        }
     }
-    val spacing = AppTheme.dimens.paddingSmall
-    val menuTextStyle = MaterialTheme.typography.labelMedium
-    Column(
-        modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceContainer, MaterialTheme.shapes.small)
-    ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(spacing / 4),
-            verticalAlignment = Alignment.CenterVertically
+}
+
+private class BassEditor(
+    private val bass: BassSynth,
+    private val onAction: (Action) -> Unit
+) {
+    private val values get() = bass.values
+
+    private fun edit(id: Int, value: Float) = onAction(BassParameterAction(id, value))
+
+    private fun choice(id: Int, value: Float = values[id]): Int {
+        val options = bassParameters.getValue(id).choices
+        return (value * options.size).toInt().coerceIn(options.indices)
+    }
+
+    private fun select(id: Int, index: Int) = edit(id, (index + .5f) / bassParameters.getValue(id).choices.size)
+
+    @Composable
+    private fun Buttons(id: Int, description: String, modifier: Modifier = Modifier) {
+        SynthButtons(
+            if (id == 16) bassFilterLabels else bassParameters.getValue(id).choices,
+            choice(id),
+            { select(id, it) },
+            modifier,
+            description = "BASS $description",
+            reset = { select(id, choice(id, BassControls.defaults[id])) }
+        )
+    }
+
+    @Composable
+    private fun Mode(id: Int, label: String, modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            SynthLabel(label, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.weight(.8f))
+            Buttons(id, label, Modifier.weight(2.4f))
+        }
+    }
+
+    @Composable
+    private fun Dial(id: Int, label: String, modifier: Modifier = Modifier, group: String = "") {
+        val parameter = bassParameters.getValue(id)
+        val intervals = parameter.choices.lastIndex.coerceAtLeast(0)
+
+        // Octaves occupy five equal engine buckets but use the full dial arc.
+        fun position(value: Float) = if (intervals == 0) value else choice(id, value).toFloat() / intervals
+        SynthDial(
+            "BASS $group${parameter.label}",
+            label,
+            position(values[id]),
+            BassControls.display(parameter, values[id]),
+            position(BassControls.defaults[id]),
+            { if (intervals == 0) edit(id, it) else select(id, (it * intervals).roundToInt()) },
+            modifier,
+            bipolar = id == 3 || id == 10 || intervals > 0,
+            intervals = intervals,
+            faceScale = if (id == 5 || id == 6 || id == 9 || id == 10) .88f else 1f
+        )
+    }
+
+    @Composable
+    private fun Fader(id: Int, label: String, modifier: Modifier = Modifier, group: String = "") {
+        val parameter = bassParameters.getValue(id)
+        SynthSlider(
+            "BASS $group${parameter.label}",
+            label,
+            values[id],
+            BassControls.display(parameter, values[id]),
+            { edit(id, it) },
+            modifier,
+            reset = BassControls.defaults[id]
+        )
+    }
+
+    @Composable
+    private fun Wave(id: Int, name: String, modifier: Modifier = Modifier) {
+        val parameter = bassParameters.getValue(id)
+        val wave = choice(id)
+        val count = parameter.choices.size
+        SynthSlider(
+            "BASS $name Wave",
+            "WAVE",
+            (wave + .5f) / count,
+            parameter.choices[wave],
+            { select(id, choice(id, it)) },
+            modifier,
+            reset = BassControls.defaults[id],
+            choices = parameter.choices
         ) {
-            BassControls.pages.forEachIndexed { index, (label, _) ->
-                if (label == "OSC1+2") return@forEachIndexed
-                TextButton(
-                    label,
-                    selected = page == index,
-                    onClick = { onPageChange(index) },
-                    modifier = Modifier.weight(1f).height(menuHeight),
-                    textStyle = menuTextStyle,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-        if (page == -1) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                ChaosPad(
-                    settingId = settingId,
-                    position = playPosition?.let { it.copy(x = BassPitch.toPadPosition(it.x)) },
-                    horizontalText = "Pitch",
-                    verticalText = "",
-                    debug = debug,
-                    voice = 6,
-                    pad = 0,
-                    quantizeBassPitch = true,
-                    bassFirstNote = firstNote,
-                    bottomLabelPadding = 56.dp,
-                    onTouchesChange = { touches ->
-                        if (touches.none { it != null }) {
-                            releaseTouches()
-                        } else {
-                            // Vertical motion changes the marker only. Compare slots
-                            // individually so a release and reuse still reach the engine.
-                            if (touches.indices.any { touches[it]?.x != activeTouches.getOrNull(it)?.x }) {
-                                activeTouches = touches
-                                val stored = touches.map { it?.copy(x = BassPitch.toStoredPosition(it.x)) }
-                                playPosition = stored.last { it != null }
-                                currentAction(BassTouchesAction(stored))
-                            } else {
-                                touches.lastOrNull { it != null }?.let { playPosition = playPosition?.copy(y = it.y) }
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                    onPositionChange = {}
-                )
-                Box(
-                    Modifier.align(Alignment.BottomCenter)
-                        .fillMaxWidth(.5f).height(56.dp)
-                        .pointerInput(scrollStep) {
-                            detectHorizontalDragGestures { change, amount ->
-                                change.consume()
-                                scroll = (scroll + amount / scrollStep).coerceIn(0f, 35f)
-                            }
-                        }
-                )
-            }
-        } else {
-            val (title, controls) = BassControls.pages[page]
-            val groups = when (title) {
-                "MIXER" -> {
-                    val oscillatorControls = BassControls.pages.first { it.first == "OSC1+2" }.second
-                    listOf(
-                        "OSC 1" to listOf(
-                            oscillatorControls[0],
-                            controls[0].copy(label = "Level"),
-                            oscillatorControls[1],
-                            oscillatorControls[2],
-                            controls[2].copy(label = "Sub")
-                        ),
-                        "OSC 2" to listOf(
-                            oscillatorControls[3],
-                            controls[1].copy(label = "Level"),
-                            oscillatorControls[4],
-                            oscillatorControls[5]
-                        ),
-                        "NOISE" to listOf(controls[3].copy(label = "Level"))
-                    )
-                }
-                "ADSR" -> listOf(
-                    "AMP" to controls.take(4),
-                    "FILTER" to controls.subList(4, 8),
-                    "VELOCITY" to controls.drop(8)
-                )
-                "AMP+SUB" -> listOf(
-                    "SUB" to controls.take(5),
-                    "AMP" to (controls.drop(5) + BassControl(-1, "Gain"))
-                )
-                "VOICES" -> listOf(
-                    "ARTICULATION" to controls.take(4),
-                    "VOICES" to controls.drop(4)
-                )
-                else -> listOf("FILTER" to controls)
-            }
-            val onChange: (BassControl, Float) -> Unit = { control, value ->
-                if (control.id == -1) {
-                    gain = value
-                    onAction(BassGainAction(value))
-                } else {
-                    val steps = control.choices.size
-                    val normalized = if (steps == 0) {
-                        value
-                    } else {
-                        ((value * steps).toInt().coerceIn(0, steps - 1) + .5f) / steps
-                    }
-                    onAction(BassParameterAction(control.id, normalized))
-                }
-            }
-            androidx.compose.runtime.key(source, page) {
-                if (title == "FILTER") {
-                    BassFilter(bass, controls.toPersistentList(), onChange, Modifier.weight(1f))
-                } else {
-                    BassFaders(
-                        groups = groups.toPersistentList(),
-                        bass = bass,
-                        gain = gain,
-                        onChange = onChange,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
+            // Convert BASS's 5–50% pulse width to the shared preview's 5–95% range.
+            val width = if (wave == 4) values[6] * .5f else .5f
+            MorphWaveform(wave.coerceAtMost(3) / 3f, width)
         }
     }
-}
 
-@Composable
-private fun BassFilter(
-    bass: BassSynth,
-    controls: ImmutableList<BassControl>,
-    onChange: (BassControl, Float) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val spacing = AppTheme.dimens.paddingSmall
-    val cutoff = controls.first { it.id == 1 }
-    val resonance = controls.first { it.id == 2 }
-    val bottomGap = with(LocalDensity.current) { 10.toDp() }.coerceAtLeast(4.dp)
-    Row(modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-        BassFaders(
-            groups = persistentListOf(
-                "FILTER" to listOf(controls.first { it.id == 16 }, controls.first { it.id == 18 })
-            ),
-            bass = bass,
-            gain = .8f,
-            onChange = onChange,
-            modifier = Modifier.weight(.5f),
-            showGroupHeaders = false,
-            spacingScale = .5f
-        )
-        ChaosPad(
-            settingId = cutoff.id,
-            position = Position(bass.values[cutoff.id], bass.values[resonance.id]),
-            horizontalText = "Cutoff",
-            verticalText = "Resonance",
-            debug = false,
-            onPositionChange = {
-                onChange(cutoff, it.x)
-                onChange(resonance, it.y)
-            },
-            modifier = Modifier.weight(3f),
-            circleScale = .625f,
-            textStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-            bottomLabelPadding = bottomGap,
-            readoutText = "Cutoff: ${BassControls.display(cutoff, bass.values[cutoff.id])}" +
-                "\nResonance: ${BassControls.display(resonance, bass.values[resonance.id])}"
-        )
-        BassFaders(
-            groups = persistentListOf(
-                "FILTER" to listOf(controls.first { it.id == 3 }, controls.first { it.id == 17 })
-            ),
-            bass = bass,
-            gain = .8f,
-            onChange = onChange,
-            modifier = Modifier.weight(.5f),
-            showGroupHeaders = false,
-            spacingScale = .5f
-        )
-    }
-}
-
-@Composable
-private fun BassFaders(
-    groups: ImmutableList<Pair<String, List<BassControl>>>,
-    bass: BassSynth,
-    gain: Float,
-    onChange: (BassControl, Float) -> Unit,
-    modifier: Modifier = Modifier,
-    showGroupHeaders: Boolean = true,
-    spacingScale: Float = 1f
-) {
-    val spacing = AppTheme.dimens.paddingSmall * spacingScale
-    val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp)
-    val bottomGap = with(LocalDensity.current) { 10.toDp() }.coerceAtLeast(4.dp)
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val (headerHeight, valueHeight, footerHeight) = parameterFaderSpacing(maxHeight)
-        val count = groups.sumOf { it.second.size }
-        val groupWidth = (maxWidth - 1.dp * (groups.size - 1) - spacing * (groups.size - 1) * 2) / count
-        val labels = remember(groups) {
-            groups.flatMap { it.second }.associateWith(::bassFooterLabel)
-        }
-        val footerWidths = remember(groups, groupWidth, spacing) {
-            groups.flatMap { (_, controls) ->
-                val width = groupWidth - spacing * (controls.size - 1) / controls.size
-                controls.filter { it.choices.isEmpty() }.map { labels.getValue(it) to width }
-            }.toPersistentList()
-        }
-        val compactFooterHeight = parameterFooterHeight(footerWidths)
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-            groups.forEachIndexed { index, (label, controls) ->
-                if (index > 0) {
-                    Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-                }
-                Column(Modifier.weight(controls.size.toFloat()).fillMaxHeight()) {
-                    if (showGroupHeaders) {
-                        Text(
-                            label,
-                            Modifier.fillMaxWidth().height(headerHeight),
-                            style = labelStyle,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+    @Composable
+    fun Mixer(modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            repeat(2) { osc ->
+                val base = 4 + osc * 4
+                val name = "OSC ${osc + 1}"
+                SynthSection(name, Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxSize()) {
+                        val pitch = QuickParameters.bassPitches[osc]
+                        val tuning = values[pitch.id]
+                        Fader(base + 3, "LEVEL", Modifier.weight(.85f).padding(bottom = 16.dp))
+                        Wave(base, name, Modifier.weight(1f))
+                        SynthSlider(
+                            "BASS $name Tune",
+                            "TUNE",
+                            tuning,
+                            pitch.scale.text(tuning),
+                            { edit(pitch.id, it) },
+                            Modifier.weight(.85f).padding(bottom = 16.dp),
+                            reset = pitch.default,
+                            intervals = pitch.intervals,
+                            bipolar = true
                         )
-                    } else {
-                        Spacer(Modifier.height(headerHeight))
-                    }
-                    Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(spacing)) {
-                        controls.forEach { control ->
-                            val value = if (control.id == -1) gain else bass.values[control.id]
-                            val steps = control.choices.size
-                            val sliderValue = if (steps == 0) {
-                                value
-                            } else {
-                                ((value * steps).toInt().coerceIn(0, steps - 1) + .5f) / steps
-                            }
-                            Column(
-                                Modifier.weight(1f).fillMaxHeight(),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    Modifier.fillMaxWidth().height(valueHeight),
-                                    contentAlignment = Alignment.BottomCenter
-                                ) {
-                                    Text(
-                                        BassControls.display(control, value),
-                                        style = labelStyle,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                VerticalParameter(
-                                    value = sliderValue,
-                                    label = "BASS $label ${control.label}",
-                                    onChange = { onChange(control, it) },
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    trackWidthScale = 1.1f,
-                                    resetValue = if (control.id == -1) .8f else BassControls.defaults[control.id],
-                                    discreteSteps = steps,
-                                    choiceNames = control.choices
-                                )
-                                Box(
-                                    Modifier.fillMaxWidth().height(if (steps > 0) footerHeight else compactFooterHeight)
-                                        .padding(bottom = if (steps > 0) bottomGap else 12.dp),
-                                    contentAlignment = if (steps > 0) Alignment.TopCenter else Alignment.BottomCenter
-                                ) {
-                                    Text(
-                                        labels.getValue(control),
-                                        style = labelStyle,
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                        Column(Modifier.weight(1.35f)) {
+                            Dial(base + 1, "OCTAVE", Modifier.weight(1f), "$name ")
+                            Dial(base + 2, if (osc == 0) "PWM" else "DETUNE", Modifier.weight(1f), "$name ")
                         }
+                    }
+                }
+            }
+            SynthSection("SUB + NOISE", Modifier.weight(1.25f)) {
+                Row(Modifier.fillMaxSize()) {
+                    Fader(14, "SUB", Modifier.weight(1f))
+                    Fader(15, "NOISE", Modifier.weight(1f))
+                    Column(Modifier.weight(2.6f)) {
+                        Row(Modifier.weight(1f)) {
+                            Dial(40, "FM", Modifier.weight(1f))
+                            Dial(42, "DRIFT", Modifier.weight(1f))
+                        }
+                        Buttons(12, "Sub wave", Modifier.height(30.dp))
+                        Buttons(13, "Sub octave", Modifier.height(32.dp).padding(top = 2.dp))
                     }
                 }
             }
         }
     }
-}
 
-private fun bassFooterLabel(control: BassControl): String = when (control.id) {
-    34 -> "VEL>AMP"
-    19 -> "VEL>FLT"
-    else -> control.label.uppercase()
+    @Composable
+    private fun Envelope(first: Int, group: String, modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxWidth()) {
+            repeat(4) { Fader(first + it, "ADSR"[it].toString(), Modifier.weight(1f), "$group ") }
+        }
+    }
+
+    @Composable
+    fun Filter(modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.weight(1.15f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val cutoff = BassControls.display(bassParameters.getValue(1), values[1])
+                val q = BassControls.display(bassParameters.getValue(2), values[2])
+                SynthFilterPad(1, values[1], values[2], "$cutoff · Q $q", Modifier.weight(1f), ::edit)
+                Buttons(16, "Filter type", Modifier.height(32.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(Modifier.weight(1f)) {
+                    Dial(3, "ENV MOD", Modifier.weight(1f))
+                    Dial(18, "DRIVE", Modifier.weight(1f), "Filter ")
+                    Dial(17, "KEYTRK", Modifier.weight(1f))
+                }
+                SynthSection("FILTER ENV", Modifier.weight(1.7f)) {
+                    Row(Modifier.fillMaxSize()) {
+                        Envelope(20, "Filter", Modifier.weight(4f))
+                        Dial(19, "VEL", Modifier.weight(1.4f))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun AmpAndPlay(gain: Float, modifier: Modifier = Modifier) {
+        Row(modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            SynthSection("AMPLIFIER", Modifier.weight(1.15f)) {
+                Envelope(24, "Amp", Modifier.weight(1.4f))
+                Row(Modifier.weight(1f)) {
+                    SynthDial(
+                        "BASS Output gain",
+                        "GAIN",
+                        gain,
+                        "${(gain * 100).roundToInt()}%",
+                        QuickParameters.bassOutputGain.default,
+                        { onAction(BassGainAction(it)) },
+                        Modifier.weight(1f)
+                    )
+                    Dial(44, "DRIVE", Modifier.weight(1f), "Output ")
+                    Dial(34, "VEL", Modifier.weight(1f))
+                }
+            }
+            SynthSection("ARTICULATION", Modifier.weight(1.1f)) {
+                Row(Modifier.weight(1f)) {
+                    Dial(29, "GLIDE", Modifier.weight(1f))
+                    Dial(64, "GATE", Modifier.weight(1f))
+                    Dial(41, "DROP", Modifier.weight(1f))
+                }
+                Mode(28, "TRIG", Modifier.weight(.42f))
+                Mode(30, "GLIDE", Modifier.weight(.42f))
+                Mode(53, "OUT", Modifier.weight(.42f))
+            }
+            SynthSection("VOICES", Modifier.weight(1f)) {
+                Buttons(48, "Allocation", Modifier.weight(.42f).padding(bottom = 2.dp))
+                Buttons(49, "Voice count", Modifier.weight(.42f).padding(bottom = 2.dp))
+                Buttons(31, "Priority", Modifier.weight(.42f).padding(bottom = 2.dp))
+                Dial(43, "SPREAD", Modifier.weight(1f))
+            }
+        }
+    }
 }

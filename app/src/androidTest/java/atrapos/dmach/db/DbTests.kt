@@ -152,6 +152,7 @@ class DbTests {
         val init = checkNotNull(dao.findPatch("init", PatchBank.USER))
         assertThat(init.active).isTrue()
         assertThat(dao.getActivePatch()).isEqualTo(init)
-        assertThat(PatchRepository(dao).activePatch().first()).isEqualTo(defaultPatch().copy(title = "init"))
+        assertThat(PatchRepository(dao).activePatchWithSource().first().first)
+            .isEqualTo(defaultPatch().copy(title = "init"))
     }
 }

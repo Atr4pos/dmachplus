@@ -23,6 +23,9 @@ interface PatchDao {
     suspend fun getActivePatch(): PatchEntity?
 
     @Query("SELECT EXISTS(SELECT 1 FROM patch WHERE active = 1)")
+    suspend fun hasActivePatch(): Boolean
+
+    @Query("SELECT EXISTS(SELECT 1 FROM patch WHERE active = 1)")
     fun observeActivePatchExists(): Flow<Boolean>
 
     @Query("SELECT title, bank, swing, tempo, steps FROM patch ORDER BY savedOrder DESC, title")
@@ -101,16 +104,23 @@ interface PatchDao {
     }
 
     @Transaction
-    suspend fun insertPatch(patch: PatchEntity): Long {
+    suspend fun insertPatch(patch: PatchEntity): PatchEntity {
         internalResetActive()
-        return internalInsertPatch(patch.copy(savedOrder = nextSavedOrder()))
+        val row = patch.copy(savedOrder = nextSavedOrder())
+        return row.withRowId(internalInsertPatch(row))
     }
 
     @Transaction
-    suspend fun replacePatch(patch: PatchEntity): Long {
+    suspend fun replacePatch(patch: PatchEntity): PatchEntity {
         internalResetActive()
-        return internalReplacePatch(patch.copy(savedOrder = nextSavedOrder()))
+        val row = patch.copy(savedOrder = nextSavedOrder())
+        return row.withRowId(internalReplacePatch(row))
     }
+}
+
+private fun PatchEntity.withRowId(rowId: Long): PatchEntity {
+    check(rowId in 1L..Int.MAX_VALUE.toLong())
+    return copy(id = rowId.toInt())
 }
 
 internal fun suffixedPresetTitle(title: String, suffix: Int): String {

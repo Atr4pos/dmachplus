@@ -9,6 +9,7 @@ import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import atrapos.dmach.data.DrumAxes
 import atrapos.dmach.data.InstrumentPreset
 import atrapos.dmach.data.LivePadAssignment
 import atrapos.dmach.data.Position
@@ -16,7 +17,6 @@ import atrapos.dmach.data.Setting
 import atrapos.dmach.data.Steps
 import atrapos.dmach.data.TrackSettings
 import atrapos.dmach.data.defaultPatch
-import atrapos.dmach.data.withPosition
 import atrapos.dmach.db.PatchRepository.Companion.toEntity
 import atrapos.dmach.db.PatchRepository.Companion.toPatch
 import atrapos.dmach.machine.ui.ratchetDivisions
@@ -40,6 +40,62 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.P])
 class InstrumentStorageTests {
+    private suspend fun PatchFiles.readComplete(uri: Uri) = (readDocument(uri) as PresetDocument.Complete).patch
+
+    @Test
+    fun liveArmsRoundTripPerVoiceAndUnarmedFilesKeepTheirOldFormat() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val files = PatchFiles(context)
+        val file = File.createTempFile("live-arms", ".txt", context.cacheDir)
+        val uri = Uri.fromFile(file)
+        val initial = defaultPatch()
+        try {
+            for (voice in initial.performance.tracks.indices) {
+                for (bits in 0..3) {
+                    val tracks = initial.performance.tracks.toMutableList()
+                    tracks[voice] = tracks[voice].copy(ratchetArmed = bits and 1 != 0, randomArmed = bits and 2 != 0)
+                    val patch = initial.copy(performance = initial.performance.copy(tracks = tracks))
+                    files.write(uri, patch)
+                    val document = JSONObject(file.readText())
+                    assertThat(document.getInt("version")).isEqualTo(if (bits == 0) 12 else 15)
+                    val lane = document.getJSONObject("performance").getJSONArray("tracks").getJSONObject(voice)
+                    assertThat(lane.has("ratchetArmed")).isEqualTo(bits and 1 != 0)
+                    assertThat(lane.has("randomArmed")).isEqualTo(bits and 2 != 0)
+                    assertThat(files.readComplete(uri)).isEqualTo(patch)
+                    assertThat(patch.toEntity(patch.title).toPatch()).isEqualTo(patch)
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun liveArmsBelongToTheCompletePresetAcrossRecallAndReopening(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, PatchDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val initial = defaultPatch()
+            val dao = db.patchDao()
+            dao.insertPatch(initial.toEntity("Plain", PatchBank.USER))
+            val repository = PatchRepository(dao)
+            repository.activePatchWithSource().first()
+            val tracks = initial.performance.tracks.toMutableList()
+            tracks[1] = tracks[1].copy(ratchetArmed = true)
+            tracks[7] = tracks[7].copy(randomArmed = true)
+            repository.updatePatch { it.copy(performance = it.performance.copy(tracks = tracks)) }
+            assertThat(repository.insertPatch("Armed")).isTrue()
+            assertThat(repository.selectPatch("Plain", PatchBank.USER)).isEqualTo(1)
+            assertThat(repository.unsavedPatch().performance.tracks).isEqualTo(initial.performance.tracks)
+            assertThat(repository.selectPatch("Armed", PatchBank.USER)).isEqualTo(1)
+            repository.recallInstrument(InstrumentPreset.capture(initial, "Voice", InstrumentPreset.RETRO))
+            assertThat(repository.unsavedPatch().performance.tracks).isEqualTo(tracks)
+            assertThat(PatchRepository(dao).activePatchWithSource().first().first.performance.tracks).isEqualTo(tracks)
+        } finally {
+            db.close()
+        }
+    }
+
     @Test
     fun trackOverridesSurviveCapsAndLegacyPresetsFollowGlobalSteps() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -63,7 +119,7 @@ class InstrumentStorageTests {
         try {
             files.write(uri, patch)
             val row = patch.toEntity(patch.title)
-            for (loaded in listOf(files.read(uri), row.toPatch())) {
+            for (loaded in listOf(files.readComplete(uri), row.toPatch())) {
                 assertThat(loaded).isEqualTo(patch)
                 val saved = loaded.performance.tracks
                 assertThat(ratchetDivisions.toMap()[saved[0].ratchetRate]).isEqualTo("1/8")
@@ -77,12 +133,20 @@ class InstrumentStorageTests {
             assertThat(savedTracks.getJSONObject(0).getInt("ratchetRate")).isEqualTo(0)
             assertThat(savedTracks.getJSONObject(3).getInt("ratchetRate")).isEqualTo(3)
             assertThat(savedTracks.getJSONObject(1).has("livePads")).isFalse()
+            assertThat(savedTracks.getJSONObject(0).has("drumPad")).isFalse()
+            val assigned = tracks.toMutableList()
+            assigned[0] = assigned[0].copy(drumPad = DrumAxes(6, 7))
+            val custom = patch.copy(performance = patch.performance.copy(tracks = assigned))
+            files.write(uri, custom)
+            assertThat(JSONObject(file.readText()).getInt("version")).isEqualTo(14)
+            assertThat(files.readComplete(uri)).isEqualTo(custom)
+            assertThat(custom.toEntity(custom.title).toPatch()).isEqualTo(custom)
             files.write(uri, initial)
             assertThat(JSONObject(file.readText()).getInt("version")).isEqualTo(12)
             for (invalidRate in listOf(-1, 10)) {
                 savedTracks.getJSONObject(1).put("ratchetRate", invalidRate)
                 file.writeText(document.toString())
-                assertThat(runCatching { files.read(uri) }.isFailure).isTrue()
+                assertThat(runCatching { files.readDocument(uri) }.isFailure).isTrue()
             }
             document.put("version", 11)
             val rowPerformance = JSONObject(row.performance)
@@ -93,7 +157,8 @@ class InstrumentStorageTests {
                 rowPerformance.getJSONArray("tracks").getJSONObject(lane).remove("ratchetRate")
             }
             file.writeText(document.toString())
-            for (loaded in listOf(files.read(uri), row.copy(performance = rowPerformance.toString()).toPatch())) {
+            val olderRow = row.copy(performance = rowPerformance.toString()).toPatch()
+            for (loaded in listOf(files.readComplete(uri), olderRow)) {
                 val expected = tracks.map { it.copy(ratchetRate = 0, livePads = emptyMap()) }
                 assertThat(loaded.performance.tracks).isEqualTo(expected)
                 assertThat(ratchetDivisions.toMap()[loaded.performance.tracks[3].ratchetRate]).isEqualTo("1/8")
@@ -101,12 +166,12 @@ class InstrumentStorageTests {
             document.put("version", 10)
             document.getJSONObject("performance").getJSONArray("tracks").getJSONObject(1).remove("volume")
             file.writeText(document.toString())
-            assertThat(files.read(uri).performance.tracks[1]).isEqualTo(TrackSettings(16))
+            assertThat(files.readComplete(uri).performance.tracks[1]).isEqualTo(TrackSettings(16))
             document.put("version", 9)
             document.getJSONObject("performance").remove("tracks")
             file.writeText(document.toString())
             val legacyRow = JSONObject(row.performance).apply { remove("tracks") }
-            for (loaded in listOf(files.read(uri), row.copy(performance = legacyRow.toString()).toPatch())) {
+            for (loaded in listOf(files.readComplete(uri), row.copy(performance = legacyRow.toString()).toPatch())) {
                 assertThat(loaded.performance.tracks).isEqualTo(initial.performance.tracks)
                 assertThat(loaded.sequence).isEqualTo(patch.sequence)
             }
@@ -126,7 +191,7 @@ class InstrumentStorageTests {
                 val pitch = (note - 24) / 48f
                 val original = defaultPatch().copy(selectedChannel = 6).withPosition(Position(pitch, .8f))
                 files.write(uri, original)
-                assertThat(files.read(uri)).isEqualTo(original)
+                assertThat(files.readComplete(uri)).isEqualTo(original)
                 val preset = InstrumentPreset.capture(original, "Boundary $note", InstrumentPreset.BASS)
                 files.writeInstrument(uri, preset)
                 val decoded = (files.readDocument(uri) as PresetDocument.Instrument).preset
@@ -142,7 +207,7 @@ class InstrumentStorageTests {
                 0 to Position(1.5f, .8f)
             )) {
                 files.write(uri, defaultPatch().copy(selectedChannel = channel).withPosition(position))
-                assertThat(runCatching { files.read(uri) }.isFailure).isTrue()
+                assertThat(runCatching { files.readDocument(uri) }.isFailure).isTrue()
             }
         } finally {
             file.delete()
@@ -211,7 +276,7 @@ class InstrumentStorageTests {
             val working = defaultPatch()
             db.patchDao().insertPatch(working.toEntity(working.title))
             val repository = PatchRepository(db.patchDao())
-            repository.activePatch().first()
+            repository.activePatchWithSource().first()
             val preset = InstrumentPreset.capture(working, "My sound", InstrumentPreset.RETRO)
             val processor = PatchProcessor(repository, instruments = library)
             val result = processor(flowOf(ImportInstrumentAction(preset))).toList().single()
@@ -315,7 +380,7 @@ class InstrumentStorageTests {
         try {
             val uri = Uri.fromFile(destination)
             restored.copyExport(completePath, uri)
-            assertThat(restored.read(uri)).isEqualTo(edited)
+            assertThat(restored.readComplete(uri)).isEqualTo(edited)
             restored.copyExport(bassPath, uri)
             assertThat(restored.readDocument(uri)).isEqualTo(PresetDocument.Instrument(bass))
         } finally {
@@ -333,14 +398,14 @@ class InstrumentStorageTests {
         files.write(Uri.fromFile(complete), patch)
         val sound = Uri.fromFile(files.newShareFile(instrument.title))
         files.writeInstrument(sound, instrument)
-        assertThat(files.read(Uri.fromFile(complete))).isEqualTo(patch)
+        assertThat(files.readComplete(Uri.fromFile(complete))).isEqualTo(patch)
         val directory = checkNotNull(complete.parentFile)
         assertThat(directory.setLastModified(System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000)).isTrue()
         val fresh = Uri.fromFile(files.newShareFile(patch.title))
         files.write(fresh, patch)
         assertThat(directory.exists()).isFalse()
         assertThat(files.readDocument(sound)).isEqualTo(PresetDocument.Instrument(instrument))
-        assertThat(files.read(fresh)).isEqualTo(patch)
+        assertThat(files.readComplete(fresh)).isEqualTo(patch)
     }
 
     @Test
@@ -371,15 +436,15 @@ class InstrumentStorageTests {
             files.write(uri, historical)
             val document = JSONObject(file.readText()).put("version", 2)
             file.writeText(document.toString())
-            assertThat(files.read(uri)).isEqualTo(historical.toEntity(historical.title).toPatch())
+            assertThat(files.readComplete(uri)).isEqualTo(historical.toEntity(historical.title).toPatch())
 
             val settings = document.getJSONArray("channels").getJSONObject(6).getJSONArray("settings")
             settings.getJSONObject(5).put("x", 1.1)
             file.writeText(document.toString())
-            assertThat(runCatching { files.read(uri) }.isFailure).isTrue()
+            assertThat(runCatching { files.readDocument(uri) }.isFailure).isTrue()
             settings.getJSONObject(5).put("x", .74).put("hIndex", 99)
             file.writeText(document.toString())
-            assertThat(runCatching { files.read(uri) }.isFailure).isTrue()
+            assertThat(runCatching { files.readDocument(uri) }.isFailure).isTrue()
         } finally {
             file.delete()
         }
@@ -401,13 +466,13 @@ class InstrumentStorageTests {
             val original = defaultPatch()
             files.write(uri, original)
             val current = file.readText()
-            assertThat(files.read(uri)).isEqualTo(original)
+            assertThat(files.readComplete(uri)).isEqualTo(original)
             for (version in 1..7) {
                 val legacy = JSONObject(current).put("version", version)
                 legacy.remove("performance")
                 legacy.remove("effects")
                 file.writeText(legacy.toString())
-                val loaded = files.read(uri)
+                val loaded = files.readComplete(uri)
                 assertThat(loaded.sequence).isEqualTo(original.sequence)
                 assertThat(loaded.channels).isEqualTo(original.channels)
                 assertThat(loaded.performance.bass).isEqualTo(atrapos.dmach.data.BassSynth.legacy())

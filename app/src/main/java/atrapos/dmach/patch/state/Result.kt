@@ -41,7 +41,7 @@ data object ConfirmOverwriteResult : Result()
 
 data class ConfirmDeleteResult(
     val title: String,
-    val draftChanged: Boolean = false
+    val cancelPending: Boolean = false
 ) : Result()
 
 data class SavePatchResult(

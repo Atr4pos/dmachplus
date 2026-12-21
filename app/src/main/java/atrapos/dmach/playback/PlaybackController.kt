@@ -16,8 +16,10 @@ import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -58,7 +60,15 @@ class PlaybackController(
     private var playRequest: PlayRequest? = null
     private var playSent = false
     private var serviceRequested = false
-    private var metadataSubmitted = false
+    private data class NotificationInfo(
+        val title: String,
+        val tempo: String
+    )
+    private var desiredInfo: NotificationInfo? = null
+    private var submittedInfo: NotificationInfo? = null
+    private var refreshJob: Job? = null
+    private val refreshFailed = MutableStateFlow(false)
+    internal val notificationFailed = refreshFailed.asStateFlow()
 
     @Volatile
     private var foreground = false
@@ -88,8 +98,6 @@ class PlaybackController(
     @Volatile
     var bypassedEffects = 0
         private set
-    private var title: String? = null
-    private var tempo: String? = null
 
     suspend fun openPatch() = waveExporter.withIdleRenderer {
         StartupDiagnostics.event("patch.open.begin rendererLock.acquired")
@@ -329,18 +337,36 @@ class PlaybackController(
         }
     }
 
+    internal class StopRejected(
+        cause: Exception
+    ) : IllegalStateException("Could not stop playback", cause)
+
     suspend fun stopPlayback() {
-        streamMutex.withLock {
+        val cleanupFailure = streamMutex.withLock {
             playRequest = null
             playSent = false
-            stopService()
+            try {
+                stopService()
+                null
+            } catch (error: Exception) {
+                error
+            }
         }
         waveExporter.withIdleRenderer {
             streamMutex.withLock {
                 // Keep DSP running so note releases and effect tails can finish.
-                if (playRequest == null) pureData.stopPlayback()
+                if (playRequest == null) {
+                    try {
+                        pureData.stopPlayback()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        throw StopRejected(error).also { failure -> cleanupFailure?.let(failure::addSuppressed) }
+                    }
+                }
             }
         }
+        cleanupFailure?.let { throw it }
     }
 
     internal class PanicRestartException(
@@ -376,22 +402,61 @@ class PlaybackController(
     suspend fun setEffectBypass(effect: FocusEffect, bypass: Boolean): Int = waveExporter.withIdleRenderer {
         streamMutex.withLock {
             val mask = if (bypass) bypassedEffects or effect.bypassBit else bypassedEffects and effect.bypassBit.inv()
-            if (patchOpen.get()) pureData.setEffectBypass(mask)
+            if (patchOpen.get()) {
+                try {
+                    pureData.setEffectBypass(mask)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: IllegalStateException) {
+                    pureData.setEffectBypass(mask)
+                }
+            }
             bypassedEffects = mask
             mask
         }
     }
 
     suspend fun updateInfo(title: String, tempo: Tempo) = streamMutex.withLock {
-        val bpm = "${tempo.value} BPM"
-        if (metadataSubmitted && this.title == title && this.tempo == bpm) return@withLock
-        metadataSubmitted = false
-        this.title = title
-        this.tempo = bpm
-        if (foreground && serviceRequested && playRequest?.session === session) {
-            // Call startService again if we are playing to update the notification.
-            startService()
+        val info = NotificationInfo(title, "${tempo.value} BPM")
+        if (info != desiredInfo) {
+            clearRefresh()
+            desiredInfo = info
         }
+        refreshIfNeeded()
+    }
+
+    internal suspend fun retryNotification() = streamMutex.withLock {
+        if (refreshFailed.value && canRefresh()) refreshFailed.value = !submitRefresh()
+    }
+
+    private fun canRefresh() = foreground && serviceRequested && playRequest?.session === session
+
+    // Refreshes are independent of starting the service and applying the audio batch.
+    private fun refreshIfNeeded() {
+        if (!canRefresh() || desiredInfo == submittedInfo || refreshJob != null || refreshFailed.value) return
+        if (submitRefresh()) return
+        refreshJob = teardownScope.launch {
+            delay(250L)
+            streamMutex.withLock {
+                if (refreshJob !== coroutineContext[Job]) return@withLock
+                refreshJob = null
+                if (canRefresh()) refreshFailed.value = !submitRefresh()
+            }
+        }
+    }
+
+    private fun submitRefresh(): Boolean = try {
+        submitInfo()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun clearRefresh() {
+        refreshJob?.cancel()
+        refreshJob = null
+        refreshFailed.value = false
     }
 
     override fun onPause(owner: LifecycleOwner) {
@@ -434,7 +499,10 @@ class PlaybackController(
         setLifecyclePaused(false)
         foreground = true
         lifecycleAudioChange {
-            streamMutex.withLock { resumeReadyAudio() }
+            streamMutex.withLock {
+                resumeReadyAudio()
+                refreshIfNeeded()
+            }
         }
     }
 
@@ -523,13 +591,22 @@ class PlaybackController(
 
     private fun startService() {
         serviceRequested = true
-        metadataSubmitted = false
-        metadataSubmitted = context.startForegroundService(PlaybackService.intent(context, title, tempo)) != null
+        submittedInfo = null
+        submitInfo()
+    }
+
+    private fun submitInfo(): Boolean {
+        val info = desiredInfo
+        val intent = PlaybackService.intent(context, info?.title, info?.tempo)
+        if (context.startForegroundService(intent) == null) return false
+        submittedInfo = info
+        return true
     }
 
     private fun stopService() {
         if (serviceRequested) {
-            metadataSubmitted = false
+            clearRefresh()
+            submittedInfo = null
             context.stopService(PlaybackService.intent(context))
             serviceRequested = false
         }

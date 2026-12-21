@@ -7,7 +7,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 // Material icon paths from material-icons-extended 1.7.8 (Apache License 2.0).
 // Keep the original 24dp geometry without packaging the unused icon collection.
 object AppIcons {
-    // Close-up of a sharpened pencil meeting the end of its graphite stroke.
     val pencilTip: ImageVector by lazy {
         materialIcon(name = "EditVoice") {
             materialPath {

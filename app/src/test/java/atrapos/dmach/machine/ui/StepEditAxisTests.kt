@@ -11,6 +11,14 @@ import org.junit.Test
 
 class StepEditAxisTests {
     @Test
+    fun horizontalPaintLocksBothDirectionsAndDiagonalsCrossLanes() {
+        assertTrue(lockPaintLane(Offset(-10f, 4f)))
+        assertTrue(lockPaintLane(Offset(10f, -5f)))
+        assertFalse(lockPaintLane(Offset(9f, 6f)))
+        assertFalse(lockPaintLane(Offset(0f, -10f)))
+    }
+
+    @Test
     fun accessibleCellNamesIdentifyTheVoiceAbsoluteStepAndSilentLanes() {
         assertEquals("KICK step 1", stepDescription(0, 0, muted = false, outsideLane = false))
         assertEquals("SNARE step 1", stepDescription(1, 0, muted = false, outsideLane = false))

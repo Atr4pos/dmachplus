@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import atrapos.dmach.db.InstrumentRepository
 import atrapos.dmach.db.PatchRepository
 import atrapos.dmach.patch.state.PatchProcessor
+import atrapos.dmach.playback.PlaybackController
 import atrapos.dmach.settings.SettingsRepository
 import dagger.Module
 import dagger.Provides
@@ -20,6 +21,13 @@ object PatchModule {
         patchRepository: PatchRepository,
         settingsRepository: SettingsRepository,
         instruments: InstrumentRepository,
-        savedState: SavedStateHandle
-    ): PatchProcessor = PatchProcessor(patchRepository, settingsRepository, instruments, savedState["initialBank"])
+        savedState: SavedStateHandle,
+        playbackController: PlaybackController
+    ): PatchProcessor = PatchProcessor(
+        patchRepository,
+        settingsRepository,
+        instruments,
+        savedState["initialBank"],
+        playbackController
+    )
 }

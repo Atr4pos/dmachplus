@@ -278,9 +278,9 @@ class WaveExporter(
                 val hiddenEcho = renderPending ?: hiddenEchoPending()
                 val echo = renderEcho ?: modalEchoWindowSeconds(tempo.value)
                 val limited = if (renderedPatternFrames != null) {
-                    outputFile.trimWaveTailFrames(renderedPatternFrames, echo)
+                    outputFile.trimWaveTailFrames(renderedPatternFrames, echo, layout)
                 } else {
-                    outputFile.trimWaveTail(duration.inWholeMilliseconds, echo)
+                    outputFile.trimWaveTail(duration.inWholeMilliseconds, echo, layout)
                 }
                 limited || hiddenEcho
             } else {

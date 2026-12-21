@@ -1,5 +1,23 @@
 package atrapos.dmach.settings
 
+enum class ThemeChoice {
+    FLINT,
+    HIGH_NOON,
+    ORACLE,
+    HILLTOP,
+    SHORE,
+    AFTERGLOW,
+    METEOR,
+    STARLIGHT,
+    COPPER_COVE,
+    CALDERA,
+    REGATTA;
+
+    companion object {
+        fun fromName(name: String): ThemeChoice = entries.firstOrNull { it.name == name } ?: STARLIGHT
+    }
+}
+
 data class Settings(
     val ignoreAudioFocus: Boolean = DEFAULT_IGNORE_AUDIO_FOCUS,
     val sequenceEnabled: Boolean = false,
@@ -7,7 +25,11 @@ data class Settings(
     val panEnabled: Boolean = false,
     val presetBankFilter: String = "User",
     val fourNoteSynth: Boolean = false,
-    val randomizeConfirmed: Boolean = false
+    val randomizeConfirmed: Boolean = false,
+    val follow: Boolean = true,
+    val theme: ThemeChoice = ThemeChoice.STARLIGHT,
+    val focusFxVisible: Boolean = true,
+    val lightMode: Boolean = false
 ) {
     val isAnyEnabled: Boolean = sequenceEnabled || soundEnabled || panEnabled
 

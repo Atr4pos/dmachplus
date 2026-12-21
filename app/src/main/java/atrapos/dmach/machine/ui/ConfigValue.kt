@@ -1,206 +1,216 @@
 package atrapos.dmach.machine.ui
 
 import android.os.SystemClock
-import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
-import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import atrapos.dmach.core.AppIcons
-import atrapos.dmach.core.LightLargeText
-import atrapos.dmach.core.LightMediumLabel
-import atrapos.dmach.theme.AppTheme
+import androidx.compose.ui.unit.sp
+import atrapos.dmach.R
+import atrapos.dmach.data.TempoHold
+import atrapos.dmach.machine.state.DraftAction
+import atrapos.dmach.machine.state.FinishTempoAction
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
-import kotlin.time.Duration.Companion.milliseconds
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
+// The dialog has its own pointer window. Keep its IDs distinct from the main screen's uptime IDs.
+private val timingGestures = AtomicLong()
+internal fun nextTimingGesture(): Long = timingGestures.decrementAndGet()
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConfigValue(
+internal fun ConfigValue(
     configId: Int,
-    @StringRes label: Int,
-    configValue: Int,
-    minValue: Int,
-    maxValue: Int,
-    onValueChange: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-    holdStep: (Long) -> Int = { 1 }
+    control: TimingControl,
+    initial: Int,
+    onAction: (DraftAction, Long?) -> Unit
 ) {
-    val surface = MaterialTheme.colorScheme.onSurface
-    val onPrimary = MaterialTheme.colorScheme.surfaceContainerHigh
-    val shapeMedium = MaterialTheme.shapes.medium
-    val paddingLarge = AppTheme.dimens.paddingLarge
-    val configHeight = AppTheme.dimens.configHeight
-    val currentOnValueChange by rememberUpdatedState(onValueChange)
-    val currentHoldStep by rememberUpdatedState(holdStep)
-    var value by remember(configId) { mutableIntStateOf(configValue.coerceIn(minValue, maxValue)) }
+    val palette = LocalSequencerPalette.current
+    val tempo = control == TimingControl.BPM
+    val label = stringResource(if (tempo) R.string.tempo else control.label)
+    var value by remember(configId) { mutableIntStateOf(initial) }
+    var sliderGesture by remember(configId) { mutableStateOf<Long?>(null) }
+    var entering by remember { mutableStateOf(false) }
+    val display = if (tempo) "$value BPM" else "$value${control.suffix}"
+    val finish: () -> Unit = { if (tempo) onAction(FinishTempoAction, null) }
 
-    fun update(requested: Int): Boolean {
-        val next = requested.coerceIn(minValue, maxValue)
-        if (next == value) return false
-        value = next
-        currentOnValueChange(next)
-        return true
+    fun update(requested: Int, gesture: Long? = null) {
+        val next = requested.coerceIn(control.min, control.max)
+        if (next != value) {
+            value = next
+            onAction(control.edit(next), gesture)
+        }
     }
 
-    Row(
-        modifier = modifier
-            .background(
-                color = onPrimary,
-                shape = shapeMedium
-            )
-            .fillMaxWidth()
-            .heightIn(min = configHeight)
-            .padding(horizontal = paddingLarge)
-            .semantics(mergeDescendants = true) {
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    value.toFloat(),
-                    minValue.toFloat()..maxValue.toFloat(),
-                    maxValue - minValue - 1
-                )
-                setProgress { it.isFinite() && update(it.roundToInt()) }
-            }
-            .pointerInput(configId) {
-                var delayMs = 500L
-                var change = 1
-                var directionSinceMs = SystemClock.uptimeMillis()
-
-                fun calculateChangeAndDelay(x: Float) {
-                    val width = size.width.toFloat().coerceAtLeast(1f)
-                    val center = width / 2f
-                    val validX = x.coerceIn(0f, width)
-
-                    val newChange = if (validX > center) 1 else -1
-                    if (newChange != change) directionSinceMs = SystemClock.uptimeMillis()
-                    change = newChange
-
-                    val delayMultiplier = if (validX <= center) {
-                        validX / center
-                    } else {
-                        1 - ((validX - center) / (width - center))
-                    }
-
-                    delayMs = (((MAX_DELAY - MIN_DELAY) * delayMultiplier) + MIN_DELAY).toLong()
-                }
-
-                coroutineScope {
-                    awaitEachGesture {
-                        val firstPointer = awaitFirstDown()
-                        if (firstPointer.changedToDown()) {
-                            firstPointer.consume()
-                        }
-                        calculateChangeAndDelay(firstPointer.position.x)
-                        directionSinceMs = SystemClock.uptimeMillis()
-
-                        val job = this@coroutineScope.launch(start = CoroutineStart.LAZY) {
-                            while (isActive) {
-                                val step = currentHoldStep(SystemClock.uptimeMillis() - directionSinceMs)
-                                update(value + change * step)
-                                delay(delayMs.milliseconds)
-                            }
-                        }
-                        job.start()
-
-                        try {
-                            while (true) {
-                                val owner = awaitPointerEvent().changes
-                                    .firstOrNull { it.id == firstPointer.id } ?: break
-                                if (!owner.pressed || owner.isConsumed) break
-                                if (owner.positionChanged()) {
-                                    calculateChangeAndDelay(owner.position.x)
-                                    owner.consume()
-                                }
-                            }
-                        } finally {
-                            job.cancel()
-                        }
-                    }
-                }
-            },
-        horizontalArrangement = Arrangement.SpaceBetween
+    Column(
+        Modifier.fillMaxWidth().background(palette.panel, RoundedCornerShape(7.dp))
+            .padding(horizontal = 10.dp, vertical = 4.dp)
     ) {
-        Icon(
-            imageVector = AppIcons.remove,
-            contentDescription = null,
-            tint = surface,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .size(36.dp)
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Icon(
-            imageVector = AppIcons.remove,
-            contentDescription = null,
-            tint = surface,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .size(18.dp)
-        )
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .defaultMinSize(minWidth = 64.dp)
-        ) {
-            LightMediumLabel(
-                text = stringResource(label).uppercase(),
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-            LightLargeText(
-                text = value.toString(),
-                modifier = Modifier.align(Alignment.CenterHorizontally)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = palette.label, fontFamily = sequencerFont, fontSize = 14.sp)
+            Text(
+                display,
+                Modifier.clickable(role = Role.Button) { entering = true }.padding(horizontal = 2.dp),
+                color = palette.accent,
+                fontFamily = sequencerFont,
+                fontSize = 16.sp,
+                lineHeight = 20.sp
             )
         }
-        Icon(
-            imageVector = Icons.Filled.Add,
-            contentDescription = null,
-            tint = surface,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .size(18.dp)
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Icon(
-            imageVector = Icons.Filled.Add,
-            contentDescription = null,
-            tint = surface,
-            modifier = Modifier
-                .align(Alignment.CenterVertically)
-                .size(36.dp)
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AdjustButton(label, tempo, increase = false, finish) { amount, gesture -> update(value - amount, gesture) }
+            Slider(
+                value = value.toFloat(),
+                onValueChange = { update(it.roundToInt(), sliderGesture) },
+                onValueChangeFinished = finish,
+                valueRange = control.min.toFloat()..control.max.toFloat(),
+                steps = control.max - control.min - 1,
+                modifier = Modifier.weight(1f).height(42.dp)
+                    .pointerInput(configId) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            sliderGesture = nextTimingGesture()
+                            try {
+                                do {
+                                    val event = awaitPointerEvent(PointerEventPass.Final)
+                                } while (event.changes.any { it.pressed })
+                            } finally {
+                                sliderGesture = null
+                            }
+                        }
+                    }
+                    .semantics {
+                        contentDescription = label
+                        stateDescription = display
+                    },
+                thumb = {
+                    Box(Modifier.size(5.dp, 30.dp).background(palette.selection, RoundedCornerShape(2.dp)))
+                },
+                track = {
+                    val track = Modifier.fillMaxWidth().height(28.dp).clip(RoundedCornerShape(4.dp))
+                    Box(track.background(palette.body)) {
+                        val fill = Modifier.fillMaxHeight().fillMaxWidth(control.position(value))
+                        Box(fill.background(palette.depressed))
+                    }
+                }
+            )
+            AdjustButton(label, tempo, increase = true, finish) { amount, gesture -> update(value + amount, gesture) }
+        }
+    }
+    if (entering) {
+        NumberEntry(label, control.scale, control.position(value), onDismiss = { entering = false }) {
+            update(control.value(it))
+        }
     }
 }
 
-private const val MAX_DELAY = 400f
-private const val MIN_DELAY = 32f
+@Composable
+private fun AdjustButton(
+    label: String,
+    tempo: Boolean,
+    increase: Boolean,
+    finish: () -> Unit,
+    adjust: (Int, Long?) -> Unit
+) {
+    val palette = LocalSequencerPalette.current
+    val shape = RoundedCornerShape(5.dp)
+    val description = stringResource(if (increase) R.string.increase_setting else R.string.decrease_setting, label)
+    val currentAdjust by rememberUpdatedState(adjust)
+    val currentFinish by rememberUpdatedState(finish)
+    var pressed by remember { mutableStateOf(false) }
+    Box(
+        Modifier.size(40.dp)
+            .background(if (pressed) palette.depressed else palette.face, shape)
+            .border(1.dp, palette.voiceOutline, shape)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+                onClick {
+                    currentAdjust(1, null)
+                    true
+                }
+            }
+            .pointerInput(tempo, increase) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val gesture = nextTimingGesture()
+                    val start = SystemClock.uptimeMillis()
+                    var deadline = start + TempoHold.TAP_LIMIT_MS + 1
+                    var applied = 1
+                    pressed = true
+                    try {
+                        currentAdjust(1, gesture)
+                        while (true) {
+                            val wait = deadline - SystemClock.uptimeMillis()
+                            val event = if (wait > 0) withTimeoutOrNull(wait) { awaitPointerEvent() } else null
+                            if (event != null) {
+                                val finger = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (
+                                    !finger.pressed ||
+                                    finger.isConsumed ||
+                                    finger.position.x !in 0f..size.width.toFloat() ||
+                                    finger.position.y !in 0f..size.height.toFloat()
+                                ) {
+                                    break
+                                }
+                                continue
+                            }
+                            val now = SystemClock.uptimeMillis()
+                            val total = TempoHold.change(now - start, tempo)
+                            if (total > applied) {
+                                // Limit catch-up after a delayed frame.
+                                currentAdjust((total - applied).coerceAtMost(3), gesture)
+                                applied = total
+                            }
+                            deadline = now + 16L
+                        }
+                    } finally {
+                        pressed = false
+                        currentFinish()
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(if (increase) "+" else "−", color = palette.label, fontFamily = sequencerFont, fontSize = 20.sp)
+    }
+}

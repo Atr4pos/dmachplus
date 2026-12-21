@@ -5,10 +5,10 @@ import atrapos.dmach.util.logError
 
 object MachineStateReducer : (ViewState, Result) -> ViewState {
     override fun invoke(previousState: ViewState, result: Result): ViewState = when (result) {
-        is SelectStepResult -> previousState.copy(
-            selectedStepChannel = result.channel,
-            selectedStep = result.step,
-            armedTarget = result.armedTarget ?: previousState.armedTarget
+        DisarmStepResult -> previousState.copy(armedTarget = null)
+        is ArmStepResult -> previousState.copy(
+            armedTarget = result.armedTarget ?: previousState.armedTarget,
+            clipboardReady = previousState.clipboardReady || result.clipboardReady
         )
         is LfoResult -> if (result.source == previousState.lfoSource) {
             previousState.copy(performance = previousState.performance.copy(lfos = result.lfos))
@@ -46,8 +46,6 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
                 voiceSettings = if (newerRecall) previousState.voiceSettings else result.voiceSettings,
                 voicePans = if (newerRecall) previousState.voicePans else result.voicePans,
                 bypassedEffects = result.bypassedEffects,
-                selectedStepChannel = -1,
-                selectedStep = -1,
                 armedTarget = null,
                 performance = if (newerRecall) previousState.performance else result.performance,
                 effects = if (newerRecall) previousState.effects else result.effects,
@@ -61,11 +59,9 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
                 selectedChannel = result.selectedChannel,
                 selectedSetting = result.selectedSetting,
                 settingsSize = result.settingsSize,
-                settingId = if (newerRecall) previousState.settingId else result.settingId,
                 hText = result.hText,
                 vText = result.vText,
                 position = if (newerRecall) previousState.position else result.position,
-                panId = if (newerRecall) previousState.panId else result.panId,
                 pan = if (newerRecall) previousState.pan else result.pan,
                 tempo = result.tempo,
                 swing = result.swing,
@@ -74,9 +70,7 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
             )
         }
         is ResumeResult -> previousState.copy(
-            settingId = result.settingId,
             position = result.position,
-            panId = result.panId,
             pan = result.pan,
             bassGate = result.bassGate
         )
@@ -135,7 +129,7 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
             pan = null
         )
         is ChangeSequenceResult -> previousState.copy(
-            sequenceId = result.sequenceId,
+            sequenceId = result.sequenceId ?: (previousState.sequenceId + 1),
             sequence = result.sequence,
             position = null,
             pan = null
@@ -143,18 +137,15 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
         is SelectChannelResult -> previousState.copy(
             selectedChannel = result.selectedChannel,
             selectedSetting = result.selectedSetting,
-            settingId = result.settingId,
             settingsSize = result.settingsSize,
             hText = result.hText,
             vText = result.vText,
             position = result.position,
-            panId = result.panId,
             pan = result.pan,
             bassGate = result.bassGate
         )
         is SelectSettingResult -> previousState.copy(
             selectedSetting = result.selectedSetting,
-            settingId = result.settingId,
             hText = result.hText,
             vText = result.vText,
             position = result.position,
@@ -167,7 +158,6 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
         )
         is RandomizePanResult -> previousState.copy(
             voicePans = result.pans,
-            panId = result.panId,
             pan = result.pans.getOrNull(previousState.selectedChannel)
         )
         is ChangePanResult -> previousState.copy(
@@ -186,6 +176,15 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
             pan = null,
             swing = result.swing
         )
+        is DeletePageResult -> previousState.copy(
+            sequenceId = result.sequenceId,
+            sequence = result.sequence,
+            steps = result.steps,
+            performance = result.performance,
+            armedTarget = null,
+            position = null,
+            pan = null
+        )
         is ChangeStepsResult -> previousState.copy(
             position = null,
             pan = null,
@@ -198,6 +197,9 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
         } else {
             previousState.copy(
                 lfoSource = result.lfoSource ?: previousState.lfoSource,
+                steps = result.steps ?: previousState.steps,
+                tempo = result.tempo ?: previousState.tempo,
+                swing = result.swing ?: previousState.swing,
                 voiceSettings = result.voiceSettings,
                 voicePans = result.voicePans,
                 effects = result.effects,
@@ -205,9 +207,7 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
                 performance = result.performance,
                 sequenceId = result.sequenceId,
                 sequence = result.sequence,
-                panId = result.panId,
                 pan = result.pan,
-                settingId = result.settingId,
                 position = result.position,
                 bassGate = result.bassGate
             )

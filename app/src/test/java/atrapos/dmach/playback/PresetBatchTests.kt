@@ -61,7 +61,12 @@ class PresetBatchTests {
                         val end = offset + kotlin.math.abs(size)
                         val message = values.copyOfRange(offset, end).toList()
                         offset = end
-                        if (deliveries.isNotEmpty()) assertThat(names[i]).isEqualTo("dmach-performance")
+                        if (names[i] == "dmbb-independent-bands") {
+                            assertThat(size).isEqualTo(-1)
+                            assertThat(message).containsExactly(1f)
+                        } else if (deliveries.isNotEmpty()) {
+                            assertThat(names[i]).isEqualTo("dmach-performance")
+                        }
                         message
                     }
                     assertThat(offset).isEqualTo(values.size)
@@ -95,9 +100,11 @@ class PresetBatchTests {
                 assertThat(messages).contains(listOf(29f, 64f, .5f))
                 assertThat(performance.bass.values).hasSize(65)
                 val sent = messages.filter { it.first() == 29f }.map { it[1].toInt() }
-                assertThat(sent).containsExactlyElementsIn((1..34) + (40..44) + listOf(48, 49, 53, 64)).inOrder()
+                assertThat(sent).containsExactlyElementsIn((1..36) + (40..44) + listOf(48, 49, 53, 64)).inOrder()
             } else {
                 assertThat(commands).doesNotContain(29)
+                val active = messages.filter { it.first() == 0f && it[1] == 7f && it[2] < 55f }.map { it[2].toInt() }
+                assertThat(active).containsExactlyElementsIn((0..54) - setOf(7, 8, 9, 10, 21, 48)).inOrder()
                 assertThat(messages).contains(listOf(0f, 7f, 33f, performance.synth.values[33]))
             }
         }

@@ -5,6 +5,8 @@ import atrapos.dmach.data.BassPitch
 import atrapos.dmach.data.BassSynth
 import atrapos.dmach.data.Patch
 import atrapos.dmach.data.Setting
+import atrapos.dmach.data.Synth
+import atrapos.dmach.data.SynthControls
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -17,11 +19,6 @@ enum class SoundMode { REGULAR, EXPERIMENTAL, AFX }
 interface Randomizer {
     fun nextSequence(): PersistentList<Int>
 
-    fun nextSequence(steps: Int): PersistentList<Int> {
-        val generated = nextSequence()
-        return if (steps <= Patch.PAGE_STEPS) generated else drawSteps(steps, generated) { generated[it] }
-    }
-
     fun nextSequence(steps: Int, previous: PersistentList<Int>): PersistentList<Int> {
         val generated = nextSequence()
         return drawSteps(steps, previous) { generated[it] }
@@ -32,9 +29,22 @@ interface Randomizer {
 
     fun nextPan(): Float = triangular(0.25f..0.75f, 0.5f)
 
+    // Vary timbre without changing pitch, levels, routing, articulation or the legacy Gate slot.
+    fun nextPolySound(synth: Synth): Synth = synth.copy(
+        values = synth.values.mapIndexed { id, value ->
+            when {
+                id < SynthControls.FILTER && id % SynthControls.OSC_SIZE in POLY_TIMBRE ->
+                    triangular(REGULAR_SOUND_RANGE, SynthControls.parameters[id].default)
+                id == SynthControls.FILTER || id == SynthControls.FILTER + 3 -> triangular(.35f..1f, value)
+                else -> value
+            }
+        }
+    )
+
     fun nextBassSound(bass: BassSynth, mode: SoundMode): BassSynth {
         val controls = bassControlsById
         return bass.copy(
+            independentBands = true,
             values = bass.values.mapIndexed { id, previous ->
                 val control = controls[id]
                 // Articulation, master gain and unused compatibility slots are retained.
@@ -154,5 +164,6 @@ private inline fun Randomizer.drawSteps(
     return result.build()
 }
 
+private val POLY_TIMBRE = setOf(0, 4, 5, 6)
 private val REGULAR_SOUND_RANGE = 0.3f..0.55f
 private val BASS_PITCH_RANGE = 0.15f..0.75f

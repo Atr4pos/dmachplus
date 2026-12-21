@@ -14,7 +14,7 @@ indent_size = 2
 [*.{kt,kts}]
 ktlint_code_style = android_studio
 max_line_length = 120
-compose_allowed_composition_locals = LocalDimensions
+compose_allowed_composition_locals = LocalDimensions,LocalSequencerPalette,LocalFocusPalette
 ktlint_function_naming_ignore_when_annotated_with = Composable
 ktlint_standard_function-signature = disabled
 ij_kotlin_line_break_after_multiline_when_entry = false

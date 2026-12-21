@@ -79,6 +79,25 @@ class PerformanceTests {
     }
 
     @Test
+    fun bassTuningIsNeutralForLegacySlotsAndSurvivesNewPresetRoundTrips() {
+        val tuned = BassSynth().withValue(35, 0f).withValue(36, 1f)
+        for (revision in 1..3) {
+            val encoded = """{"values":[${tuned.values.joinToString(",")}],"revision":$revision}"""
+            val restored = Json.decodeFromString<BassSynth>(encoded)
+            assertThat(restored.values.slice(35..36)).containsExactly(.5f, .5f)
+        }
+        val old = """{"values":[${tuned.values.joinToString(",")}],"revision":4}"""
+        val legacy = Json.decodeFromString<BassSynth>(old)
+        assertThat(legacy.independentBands).isFalse()
+        assertThat(legacy.values).isEqualTo(tuned.values)
+        val resaved = Json.encodeToString(BassSynth.serializer(), legacy)
+        assertThat(Json.decodeFromString<BassSynth>(resaved)).isEqualTo(legacy)
+        assertThat(tuned.independentBands).isTrue()
+        val encoded = Json.encodeToString(BassSynth.serializer(), tuned)
+        assertThat(Json.decodeFromString<BassSynth>(encoded)).isEqualTo(tuned)
+    }
+
+    @Test
     fun legacyBassFilterTypesMigrateWithoutSelectingOff() {
         listOf(0f to "LP24", .249f to "LP24", .25f to "LP12", .5f to "BAND", .75f to "HIGH", 1f to "HIGH")
             .forEach { (value, label) ->

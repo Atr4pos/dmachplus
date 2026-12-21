@@ -2,11 +2,11 @@ package atrapos.dmach.machine.ui
 
 import android.os.SystemClock
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -26,27 +26,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +57,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import atrapos.dmach.BuildConfig
+import atrapos.dmach.R
 import atrapos.dmach.data.Patch.Companion.CHANNELS
 import atrapos.dmach.data.Patch.Companion.PAGE_STEPS
 import atrapos.dmach.data.Patch.Companion.STEPS
@@ -76,10 +73,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.PersistentList
-import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.delay
 
@@ -98,20 +93,26 @@ internal fun stepLabel(expression: StepExpression, channel: Int, step: Int, note
     "${noteNames[note % 12]}${note / 12 - 1}"
 }
 
-internal fun stepFaceColor(enabled: Boolean, checked: Boolean, column: Int, velocity: Int, onSurface: Color): Color =
-    when {
-        !enabled -> onSurface.copy(alpha = .25f)
-        checked -> velocityColor(velocity)
-        column % 8 >= 4 -> Color(0xFF606A70)
-        else -> Color(0xFF78858B)
-    }
+internal fun stepFaceColor(
+    enabled: Boolean,
+    checked: Boolean,
+    column: Int,
+    velocity: Int,
+    palette: SequencerPalette
+): Color = when {
+    !enabled -> palette.unlit
+    checked -> palette.stepLight(velocity)
+    palette.lightMode -> palette.stepFace(column)
+    column % 8 >= 4 -> palette.voice
+    else -> palette.face
+}
 
 internal const val STEP_FLASH_BRIGHTNESS = .55f
 internal const val EMPTY_FLASH_BRIGHTNESS = STEP_FLASH_BRIGHTNESS * .25f
 private const val STEP_EDIT_HOLD_MILLIS = 250L
 private const val STEP_EDIT_IDLE_MILLIS = 1000L
 
-private enum class StepEditControl { PITCH, GAIN }
+internal enum class StepEditControl { PITCH, GAIN }
 
 internal class TrackLengthPreview(
     val channel: Int,
@@ -129,6 +130,7 @@ internal class TrackLengthPreview(
         private set
     val page: Int get() = (length - 1) / PAGE_STEPS
     val patternSteps: Steps get() = Steps(maximum).expandedForLane(length)
+    var pointer by mutableStateOf(Offset.Zero)
     var held by mutableStateOf(true)
         private set
     private val openedAt = SystemClock.uptimeMillis()
@@ -170,6 +172,9 @@ internal class TrackLengthPreview(
     }
 }
 
+internal fun observeWheelOutline(wheel: TrackLengthPreview?, clock: State<Long>) =
+    derivedStateOf(structuralEqualityPolicy()) { wheel?.outlineAlpha(clock.value) ?: 0f }
+
 // Display rows only; stored channel IDs and audio routing remain unchanged.
 internal val sequencerChannelOrder = listOf(7, 6, 0, 1, 5, 3, 2, 4)
 
@@ -196,31 +201,62 @@ internal fun stepDescription(channel: Int, step: Int, muted: Boolean, outsideLan
     if (outsideLane) append(", outside lane length")
 }
 
+// PERF-19c uses the same Debug switch for the sampler and grid.
+@Composable
+internal fun staticGridHighlight(): Boolean {
+    if (!BuildConfig.DEBUG) return false
+    val activity = LocalActivity.current
+    return remember(activity) { activity?.intent?.getBooleanExtra("dmach.staticGridHighlight", false) == true }
+}
+
+// One byte per lane. Volume, pad and arm changes leave the grid input equal.
+@JvmInline
+internal value class LaneLengths(
+    private val packed: Long
+) {
+    operator fun get(channel: Int): Int = (packed ushr (8 * channel)).toInt() and 0xff
+
+    companion object {
+        fun from(tracks: List<TrackSettings>, steps: Steps): LaneLengths {
+            var packed = 0L
+            for (channel in 0 until CHANNELS) {
+                val length = tracks[channel].effectiveLength(steps)
+                packed = packed or (length.toLong() shl (8 * channel))
+            }
+            return LaneLengths(packed)
+        }
+    }
+}
+
 @Composable
 internal fun StepSequencer(
     sequenceId: Int,
+    covered: Boolean,
     sequence: PersistentList<Int>,
     sequenceLength: Steps,
     committedSteps: Steps,
+    laneLengths: LaneLengths,
+    staticHighlight: Boolean,
     page: Int,
     playhead: SequencerPlayhead?,
+    controls: QuickPanel?,
+    editor: StepEditorState,
     onSequenceChange: (PersistentList<Int>, Pair<Int, Int>) -> Unit,
     modifier: Modifier = Modifier,
-    tracks: ImmutableList<TrackSettings> = persistentListOf(),
     mutedChannels: ImmutableSet<Int> = persistentSetOf(),
     wheel: TrackLengthPreview? = null,
-    wheelText: String = "",
     expression: StepExpression = StepExpression(),
-    selectedStepChannel: Int = -1,
-    selectedStep: Int = -1,
+    keys: SequencerKeys? = null,
     keyboardTarget: ArmedStep? = null,
-    onSelectStep: (Int, Int) -> Unit = { _, _ -> },
+    clipboardReady: Boolean = false,
+    onKeyboardTap: ((Int, Int, Boolean) -> Unit)? = null,
     onCopyStep: (Int, Int) -> Unit = { _, _ -> },
     onPasteStep: (Int, Int) -> Unit = { _, _ -> },
     onGainDrag: (Int, Int, Float, Boolean) -> Unit = { _, _, _, _ -> },
     onStepNoteChange: (Int, Int, Int) -> Unit = { _, _, _ -> },
     onArmStep: (Int, Int, Boolean) -> Unit = { _, _, _ -> }
 ) {
+    val palette = LocalSequencerPalette.current
     val diagnosticCompositionStart = if (StartupDiagnostics.enabled) android.os.SystemClock.uptimeMillis() else 0L
     if (StartupDiagnostics.enabled) {
         StartupDiagnostics.event("sequencer.compose.begin")
@@ -229,19 +265,12 @@ internal fun StepSequencer(
             StartupDiagnostics.event("sequencer.compose.commit elapsedMs=$elapsed")
         }
     }
-    // PERF-19c compares grid drawing in one Debug APK without changing the shared playhead.
-    val staticHighlight = if (BuildConfig.DEBUG) {
-        val activity = LocalActivity.current
-        remember(activity) { activity?.intent?.getBooleanExtra("dmach.staticGridHighlight", false) == true }
-    } else {
-        false
-    }
     val firstDiagnosticDraw = remember { if (StartupDiagnostics.enabled) AtomicBoolean(false) else null }
     val currentExpression = rememberUpdatedState(expression)
     val currentCallbacks = rememberUpdatedState(
         StepSequencerCallbacks(
             onSequenceChange,
-            onSelectStep,
+            onKeyboardTap,
             onArmStep,
             onCopyStep,
             onPasteStep,
@@ -250,22 +279,20 @@ internal fun StepSequencer(
         )
     )
     val density = LocalDensity.current
-    val onSurface = MaterialTheme.colorScheme.onSurface
-    val notePaint = remember {
+    val resources = LocalContext.current.resources
+    val notePaint = remember(resources) {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = android.graphics.Paint.Align.CENTER
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typeface = resources.getFont(R.font.chakra_petch_medium)
         }
     }
-    val noteColor = MaterialTheme.colorScheme.onSurface.toArgb()
-    val darkNoteColor = MaterialTheme.colorScheme.onSecondary.toArgb()
-    val highlight = MaterialTheme.colorScheme.onSurface
-    val columnGap = 1.dp.toPx()
-    val rowGap = 1.5.dp.toPx().coerceAtLeast(1f)
+    val rowGap = 2.dp.toPx()
     val editorGap = 1.dp.toPx()
     var size by remember { mutableStateOf(IntSize.Zero) }
     val steps = remember(sequenceId) { sequence.toIntArray() }
-    var stepChanges by remember(sequenceId) { mutableIntStateOf(0) }
+    val columns = remember(sequenceId) {
+        Array(PAGE_STEPS) { mutableIntStateOf(0) }
+    }
     // Both touch painting and accessibility operate on the latest local pattern.
     val toggleCell: (Pair<Int, Int>) -> Unit = remember(sequenceId) {
         var snapshot = sequence
@@ -273,53 +300,68 @@ internal fun StepSequencer(
             val (index, mask) = cell
             steps[index] = steps[index] xor mask
             snapshot = snapshot.set(index, steps[index])
-            stepChanges++
+            columns[index % PAGE_STEPS].intValue++
             currentCallbacks.value.onSequenceChange(snapshot, cell)
         }
     }
-    val editor = remember(sequenceId, page, sequenceLength) { StepEditorState() }
     if (editor.editingStep != null) StepEditEffects(editor)
-    val stepSize = remember(size, columnGap) {
-        val rowHeight = size.height.toFloat() / CHANNELS
-        val availableWidth = ((size.width - (PAGE_STEPS - 1) * columnGap) / PAGE_STEPS).coerceAtLeast(0f)
-        Size(availableWidth, rowHeight)
+    // Hit regions tile the grid. Only the artwork is inset and grouped.
+    val stepSize = Size(size.width.toFloat() / PAGE_STEPS, size.height.toFloat() / CHANNELS)
+    // The handle already has a reserved slot outside the grid. Only its travel covers keys.
+    // Read the resize state from draw/semantics, never from layout or the step pointer coroutine.
+    val visible = remember(stepSize.width, density, controls) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val travel = (controls?.visible ?: 0f) - quickHandleGap.value
+            exposedSteps(PAGE_STEPS, stepSize.width, travel * density.density)
+        }
     }
-    val columnPitch = stepSize.width + columnGap
-    val gridLeft = ((size.width - PAGE_STEPS * stepSize.width - (PAGE_STEPS - 1) * columnGap) / 2f)
-        .coerceAtLeast(0f)
-    val faceSize = Size(stepSize.width, (stepSize.height - rowGap).coerceAtLeast(0f))
-    val radius = faceSize.minDimension / 2f
-    val stepOutline = remember(faceSize) { stepSquircle(faceSize) }
+    val visibleRows = remember(stepSize.height, density, keys) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val covered = ((keys?.height ?: 0f) - 2f) * density.density
+            exposedSteps(CHANNELS, stepSize.height, covered)
+        }
+    }
+    val keySize = minOf(stepSize.height - rowGap, stepSize.width * .84f).coerceAtLeast(0f)
+    val radius = keySize / 2f
+    val centers = remember(stepSize) {
+        FloatArray(PAGE_STEPS) { column -> stepCenterX(column, stepSize.width) }
+    }
 
     // Geometry changes only when the editor or layout changes, never with finger movement.
-    val editGeometry = remember(editor.editingStep, stepSize, columnPitch, gridLeft, editorGap) {
+    val editGeometry = remember(editor.editingStep, stepSize, editorGap) {
         editor.editingStep?.let { (channel, step) ->
             val row = sequencerChannelOrder.indexOf(channel)
             val column = step % PAGE_STEPS
             val panel = Rect(
-                Offset(gridLeft + column * columnPitch, row * stepSize.height),
+                Offset(column * stepSize.width, row * stepSize.height),
                 stepSize
             )
             StepEditGeometry(
                 panel,
-                stepEditInfoBounds(panel, editorGap),
-                row * PAGE_STEPS + column
+                stepEditInfoBounds(panel, editorGap)
             )
         }
     }
     val currentEditGeometry = rememberUpdatedState(editGeometry)
-    val editLabel = remember(editor.editingStep, editor.editingControl, expression) {
+    val confirmation = editor.confirmation.takeIf { clipboardReady }
+    val editLabel = remember(editor.editingStep, editor.editingControl, expression, confirmation) {
         editor.editingStep?.let { (channel, step) ->
+            fun pitchLabel(): String {
+                if (channel < 6) {
+                    val pitch = expression.drumPitchOffset(channel, step)
+                    return if (pitch > 0) "P+$pitch" else "P$pitch"
+                }
+                val note = expression.note(channel, step)
+                return if (note >= 0) "${noteNames[note % 12]}${note / 12 - 1}" else "—"
+            }
             when (editor.editingControl) {
                 StepEditControl.GAIN -> "${expression.velocity(channel, step)}%"
-                StepEditControl.PITCH -> if (channel < 6) {
-                    val pitch = expression.drumPitchOffset(channel, step)
-                    if (pitch > 0) "P+$pitch" else "P$pitch"
+                StepEditControl.PITCH -> pitchLabel()
+                null -> if (confirmation != null) {
+                    "${pitchLabel()}  ${expression.velocity(channel, step)}%"
                 } else {
-                    val note = expression.note(channel, step)
-                    if (note >= 0) "${noteNames[note % 12]}${note / 12 - 1}" else "—"
+                    "↕ Vol"
                 }
-                null -> ""
             }
         } ?: ""
     }
@@ -338,120 +380,29 @@ internal fun StepSequencer(
             }
         }
     }
-    val maxLabelSize = 12.dp.toPx()
-    // Playhead redraws reuse label text/metrics. None of the preparation below
-    // depends on glow; density and theme changes must invalidate the cache.
-    val wheelColor = MaterialTheme.colorScheme.secondary
-    val wheelInk = MaterialTheme.colorScheme.onSecondary
-    val wheelChannel = wheel?.takeIf { it.held }?.channel ?: -1
     val wheelClock = produceState(0L, wheel) {
         if (wheel != null) {
             while (true) withFrameMillis { value = SystemClock.uptimeMillis() }
         }
     }
-    var lastWheelChannel by remember { mutableIntStateOf(-1) }
-    LaunchedEffect(wheelChannel) { if (wheelChannel >= 0) lastWheelChannel = wheelChannel }
-    val wheelAlpha = androidx.compose.animation.core.animateFloatAsState(
-        if (wheelChannel >= 0) 1f else 0f,
-        androidx.compose.animation.core.tween(if (wheelChannel >= 0) 0 else 100),
-        label = "Track length"
-    )
-    // Draws retain immutable cells. This lookup is only used while preparing a new list.
-    val cells = remember(
-        stepSize, page, columnPitch, gridLeft, density, noteColor, darkNoteColor, onSurface, highlight
-    ) {
-        arrayOfNulls<DrawableStep>(CHANNELS * PAGE_STEPS)
-    }
-    val drawableSteps = remember(
-        steps, stepChanges, stepSize, page, sequenceLength, expression, onSurface, highlight, columnPitch, gridLeft,
-        density, noteColor, darkNoteColor, tracks, committedSteps
-    ) {
-        List(CHANNELS * PAGE_STEPS) { cell ->
-            val row = cell / PAGE_STEPS
-            val channel = sequencerChannelOrder[row]
-            val column = cell % PAGE_STEPS
-            val step = page * PAGE_STEPS + column
-            val enabled = step < sequenceLength.value
-            val checked = steps[sequenceIndex(channel, step)] and sequenceMask(channel) != 0
-            val velocity = expression.velocity(channel, step)
-            val dimmed = step >= (tracks.getOrNull(channel)?.effectiveLength(committedSteps) ?: committedSteps.value)
-            val note = if (channel >= 6) expression.note(channel, step) else -1
-            val labelKey = when {
-                !enabled || !checked -> Int.MIN_VALUE
-                channel < 6 -> expression.drumPitchOffset(channel, step)
-                note < 0 -> Int.MIN_VALUE
-                channel == 6 && expression.bassChords[step].size > 1 -> -2
-                channel == 7 && expression.synthChords[step].size > 1 -> -2
-                else -> note
-            }
-            val previous = cells[cell]
-            if (previous != null &&
-                previous.enabled == enabled &&
-                previous.checked == checked &&
-                previous.velocity == velocity &&
-                previous.dimmed == dimmed &&
-                previous.labelKey == labelKey
-            ) {
-                return@List previous
-            }
-            val baseColor = stepFaceColor(enabled, checked, column, velocity, onSurface)
-            val color = if (enabled && dimmed) lerp(baseColor, Color.Black, .55f) else baseColor
-            val label = if (labelKey == Int.MIN_VALUE) {
-                null
-            } else {
-                val ink = when {
-                    channel < 6 -> Color(0xFF303030).toArgb()
-                    color.luminance() > .3f -> darkNoteColor
-                    else -> noteColor
-                }
-                val fitted = if (previous != null && previous.labelKey == labelKey) previous.label else null
-                if (fitted != null) {
-                    if (fitted.color == ink) fitted else fitted.copy(color = ink)
-                } else {
-                    val text = stepLabel(expression, channel, step, note)
-                    fitStepLabel(
-                        notePaint,
-                        text,
-                        minOf(maxLabelSize, stepSize.minDimension * .34f),
-                        stepSize.minDimension * .72f,
-                        stepSize.minDimension * .44f
-                    )
-                    StepGridLabel(text, notePaint.textSize, -(notePaint.ascent() + notePaint.descent()) / 2, ink)
-                }
-            }
-            DrawableStep(
-                baseColor = baseColor,
-                color = color,
-                flashColor = lerp(color, highlight, if (checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS),
-                offset = Offset(gridLeft + column * columnPitch, row * stepSize.height),
-                channel = channel,
-                step = step,
-                enabled = enabled,
-                checked = checked,
-                velocity = velocity,
-                dimmed = dimmed,
-                labelKey = labelKey,
-                label = label
-            ).also { cells[cell] = it }
-        }
-    }
+    val wheelOutline by remember(wheel) { observeWheelOutline(wheel, wheelClock) }
 
     Layout(
         modifier = modifier
             .fillMaxSize()
+            .background(palette.body)
             .onSizeChanged {
                 size = it
                 if (StartupDiagnostics.enabled) StartupDiagnostics.event("sequencer.size ${it.width}x${it.height}")
             }
             .clipToBounds()
-            .pointerInput(sequenceId, size, page, sequenceLength, committedSteps, columnGap, density) {
+            .pointerInput(sequenceId, size, page, sequenceLength, committedSteps, editor, density, covered) {
+                if (covered) return@pointerInput
                 handleStepGestures(
                     steps,
                     page,
                     Steps(minOf(sequenceLength.value, committedSteps.value)),
                     stepSize,
-                    columnPitch,
-                    gridLeft,
                     editor,
                     currentExpression,
                     currentEditGeometry,
@@ -469,54 +420,23 @@ internal fun StepSequencer(
                 drawContent()
                 editGeometry?.let { geometry ->
                     drawStepEditor(
+                        palette,
                         geometry,
-                        drawableSteps,
-                        stepOutline,
-                        highlight,
                         notePaint,
-                        noteColor,
-                        darkNoteColor,
                         editor.editingControl,
+                        confirmation,
                         editLabel,
                         editPitchOffset
                     )
                 }
-                val row = sequencerChannelOrder.indexOf(if (wheelChannel >= 0) wheelChannel else lastWheelChannel)
-                if (row >= 0 && wheelAlpha.value > 0f) {
-                    val origin = drawableSteps[row * PAGE_STEPS].offset
-                    drawCircle(
-                        wheelColor,
-                        (radius - 1.dp.toPx()).coerceAtLeast(0f),
-                        origin + stepSize.center,
-                        alpha = wheelAlpha.value
-                    )
-                    if (wheelChannel >= 0) {
-                        fitStepLabel(
-                            notePaint,
-                            wheelText,
-                            maxLabelSize,
-                            stepSize.minDimension - 2.dp.toPx(),
-                            stepSize.minDimension
-                        )
-                        notePaint.color = wheelInk.toArgb()
-                        drawIntoCanvas { canvas ->
-                            canvas.nativeCanvas.drawText(
-                                wheelText,
-                                origin.x + stepSize.width / 2,
-                                origin.y + (stepSize.height - notePaint.ascent() - notePaint.descent()) / 2,
-                                notePaint
-                            )
-                        }
-                    }
-                }
-                if (wheel != null && (wheel.length - 1) / PAGE_STEPS == page) {
+                if (wheel != null && wheel.page == page && wheelOutline > 0f) {
                     val endpointRow = sequencerChannelOrder.indexOf(wheel.channel)
-                    val cell = drawableSteps[endpointRow * PAGE_STEPS + (wheel.length - 1) % PAGE_STEPS]
+                    val x = centers[(wheel.length - 1) % PAGE_STEPS]
                     drawCircle(
-                        Color.Black,
+                        palette.selection,
                         (radius - 1.dp.toPx()).coerceAtLeast(0f),
-                        cell.offset + stepSize.center,
-                        alpha = wheel.outlineAlpha(wheelClock.value),
+                        Offset(x, (endpointRow + .5f) * stepSize.height),
+                        alpha = wheelOutline,
                         style = Stroke(2.dp.toPx())
                     )
                 }
@@ -529,41 +449,49 @@ internal fun StepSequencer(
         content = {
             repeat(PAGE_STEPS) { column ->
                 val step = page * PAGE_STEPS + column
-                val activeChannels = remember(playhead, step, sequenceLength) {
-                    playhead?.observeColumnChannels(step, sequenceLength.value)
+                val activeChannels = remember(playhead, step, sequenceLength, staticHighlight) {
+                    if (staticHighlight) playhead?.observeColumnChannels(step, sequenceLength.value) else null
                 }
-                val wheelDim by remember(wheel, step) {
-                    derivedStateOf(structuralEqualityPolicy()) { wheel?.dimAmount(step, wheelClock.value) ?: 0f }
+                val wheelDim = remember(wheel, step) {
+                    wheel?.let { derivedStateOf(structuralEqualityPolicy()) { it.dimAmount(step, wheelClock.value) } }
                 }
-                val columnLeft = drawableSteps[column].offset.x.toInt().toFloat()
-                fun DrawScope.drawFaces(mask: Int, active: Boolean, glow: Float) {
-                    translate(-columnLeft, 0f) {
-                        drawStepColumn(
-                            drawableSteps, column, mask, active, glow, selectedStepChannel, selectedStep,
-                            stepSize, faceSize, stepOutline, highlight, wheel, wheelDim
-                        )
+                val enabled = step < sequenceLength.value
+                val hits = remember(steps, step, columns[column].intValue) {
+                    var mask = 0
+                    for (channel in 0 until CHANNELS) {
+                        if (steps[sequenceIndex(channel, step)] and sequenceMask(channel) != 0) {
+                            mask = mask or (1 shl channel)
+                        }
                     }
+                    mask
                 }
+                val x = centers[column] - (column * stepSize.width).toInt()
                 Layout(
                     content = {
                         repeat(CHANNELS) { row ->
-                            val cell = drawableSteps[row * PAGE_STEPS + column]
+                            val channel = sequencerChannelOrder[row]
                             // Dimmed hits are editable, including on muted or shortened lanes.
-                            val editable = cell.enabled && step < committedSteps.value
+                            val editable = enabled && step < committedSteps.value
                             Spacer(
                                 Modifier.semantics {
+                                    if (covered || column >= visible.value || row >= visibleRows.value) return@semantics
                                     contentDescription = stepDescription(
-                                        cell.channel,
+                                        channel,
                                         step,
-                                        cell.channel in mutedChannels,
-                                        cell.dimmed
+                                        channel in mutedChannels,
+                                        step >= laneLengths[channel]
                                     )
                                     role = Role.Checkbox
-                                    toggleableState = ToggleableState(cell.checked)
+                                    toggleableState = ToggleableState(hits and (1 shl channel) != 0)
                                     traversalIndex = (row * PAGE_STEPS + column).toFloat()
                                     if (editable) {
                                         onClick {
-                                            toggleCell(sequenceIndex(cell.channel, step) to sequenceMask(cell.channel))
+                                            val select = currentCallbacks.value.onKeyboardTap
+                                            if (channel >= 6 && select != null) {
+                                                select(channel, step, false)
+                                            } else {
+                                                toggleCell(sequenceIndex(channel, step) to sequenceMask(channel))
+                                            }
                                             true
                                         }
                                     } else {
@@ -575,20 +503,55 @@ internal fun StepSequencer(
                     },
                     modifier = Modifier
                         .graphicsLayer()
-                        .drawWithContent {
-                            // Keep outlines and labels in the column layer across fade frames.
-                            drawFaces(activeChannels?.value ?: 0, active = false, glow = 0f)
-                            drawContent()
-                            translate(-columnLeft, 0f) {
-                                drawStepLabels(drawableSteps, column, keyboardTarget, stepSize, faceSize, notePaint)
+                        .drawBehind {
+                            if (keySize <= 0f || column >= visible.value) return@drawBehind
+                            val edit = editor.editingStep
+                            val press = editor.pressed
+                            for (row in 0 until visibleRows.value) {
+                                val channel = sequencerChannelOrder[row]
+                                val pressed = (edit?.second == step && edit.first == channel) ||
+                                    (press?.second == step && press.first == channel) ||
+                                    (keyboardTarget?.step == step && keyboardTarget.channel == channel)
+                                val dim = when {
+                                    !enabled -> 1f
+                                    wheel?.channel == channel -> wheelDim?.value ?: 0f
+                                    step >= laneLengths[channel] -> .62f
+                                    else -> 0f
+                                }
+                                val hit = enabled && hits and (1 shl channel) != 0
+                                drawStepKey(
+                                    palette,
+                                    step,
+                                    Offset(x, (row + .5f) * stepSize.height),
+                                    keySize,
+                                    pressed,
+                                    if (hit) expression.velocity(channel, step) else -1,
+                                    dim
+                                )
                             }
                         }
                         .graphicsLayer()
                         .drawBehind {
+                            if (column >= visible.value) return@drawBehind
+                            if (!enabled || playhead == null) return@drawBehind
                             val mask = activeChannels?.value ?: 0
-                            if (mask != 0 && playhead != null) {
-                                // Static cells follow the lane mask without subscribing to fade frames.
-                                drawFaces(mask, active = true, glow = if (staticHighlight) 1f else playhead.glow)
+                            val lights = if (staticHighlight) 0L else playhead.flashes.column(step)
+                            if (mask == 0 && lights == 0L) return@drawBehind
+                            for (row in 0 until visibleRows.value) {
+                                val channel = sequencerChannelOrder[row]
+                                val glow = if (staticHighlight) {
+                                    if (mask and (1 shl channel) != 0) 1f else 0f
+                                } else {
+                                    ((lights ushr (channel * 8)) and 255L) / 255f
+                                }
+                                if (glow > 0f && step < laneLengths[channel]) {
+                                    drawCircle(
+                                        palette.stepFlash,
+                                        keySize * LED_RADIUS,
+                                        Offset(x, (row + .5f) * stepSize.height),
+                                        alpha = glow
+                                    )
+                                }
                             }
                         }
                 ) { lanes, limits ->
@@ -608,30 +571,32 @@ internal fun StepSequencer(
         // Integer layer bounds enclose the original fractional cell positions.
         val height = constraints.maxHeight
         val placeables = columns.mapIndexed { column, measurable ->
-            val left = drawableSteps[column].offset.x
+            val left = column * stepSize.width
             val width = ceil(left + stepSize.width).toInt() - left.toInt()
             measurable.measure(Constraints.fixed(width, height))
         }
         layout(constraints.maxWidth, height) {
             placeables.forEachIndexed { column, placeable ->
-                placeable.place(drawableSteps[column].offset.x.toInt(), 0)
+                placeable.place((column * stepSize.width).toInt(), 0)
             }
         }
     }
 }
 
 @Stable
-private class StepEditorState {
+internal class StepEditorState {
+    var pressed by mutableStateOf<Pair<Int, Int>?>(null)
     var editingStep by mutableStateOf<Pair<Int, Int>?>(null)
     var originalNote by mutableIntStateOf(-1)
     var editingControl by mutableStateOf<StepEditControl?>(null)
+    var confirmation by mutableStateOf<String?>(null)
     var panelTouched by mutableStateOf(false)
     var panelRelease by mutableIntStateOf(0)
 }
 
 private data class StepSequencerCallbacks(
     val onSequenceChange: (PersistentList<Int>, Pair<Int, Int>) -> Unit,
-    val onSelectStep: (Int, Int) -> Unit,
+    val onKeyboardTap: ((Int, Int, Boolean) -> Unit)?,
     val onArmStep: (Int, Int, Boolean) -> Unit,
     val onCopyStep: (Int, Int) -> Unit,
     val onPasteStep: (Int, Int) -> Unit,
@@ -641,6 +606,12 @@ private data class StepSequencerCallbacks(
 
 @Composable
 private fun StepEditEffects(editor: StepEditorState) {
+    if (editor.confirmation != null) {
+        LaunchedEffect(editor.editingStep, editor.confirmation) {
+            delay(500L)
+            editor.confirmation = null
+        }
+    }
     LaunchedEffect(editor.editingStep, editor.panelTouched, editor.panelRelease) {
         if (editor.editingStep != null && !editor.panelTouched) {
             delay(STEP_EDIT_IDLE_MILLIS)
@@ -655,8 +626,6 @@ private suspend fun PointerInputScope.handleStepGestures(
     page: Int,
     sequenceLength: Steps,
     stepSize: Size,
-    columnPitch: Float,
-    gridLeft: Float,
     editor: StepEditorState,
     expression: State<StepExpression>,
     editGeometry: State<StepEditGeometry?>,
@@ -667,7 +636,7 @@ private suspend fun PointerInputScope.handleStepGestures(
         if (
             !position.x.isFinite() ||
             !position.y.isFinite() ||
-            position.x < gridLeft ||
+            position.x < 0f ||
             position.y < 0 ||
             position.x >= size.width ||
             position.y >= size.height ||
@@ -676,20 +645,22 @@ private suspend fun PointerInputScope.handleStepGestures(
         ) {
             return null
         }
-        val column = ((position.x - gridLeft) / columnPitch).toInt()
+        val column = (position.x / stepSize.width).toInt()
         val row = (position.y / stepSize.height).toInt()
         val step = page * PAGE_STEPS + column
         if (column !in 0 until PAGE_STEPS || row !in 0 until CHANNELS || step >= sequenceLength.value) {
             return null
         }
-        val cellX = position.x - (gridLeft + column * columnPitch)
-        if (cellX >= stepSize.width) return null
         val channel = sequencerChannelOrder[row]
         return sequenceIndex(channel, step) to sequenceMask(channel)
     }
 
+    var tapped: Pair<Int, Int>? = null
+    var tappedAt = 0L
     awaitEachGesture {
         val down = awaitFirstDown()
+        val previousTap = tapped
+        tapped = null
         // Continuation touches must start inside the original step box.
         val panel = editor.editingStep?.takeIf { (channel, step) ->
             step < sequenceLength.value &&
@@ -703,8 +674,9 @@ private suspend fun PointerInputScope.handleStepGestures(
         val row = (down.position.y / stepSize.height).toInt()
         val channel = panel?.first ?: sequencerChannelOrder[row]
         val step = panel?.second
-            ?: (page * PAGE_STEPS + ((down.position.x - gridLeft) / columnPitch).toInt())
+            ?: (page * PAGE_STEPS + (down.position.x / stepSize.width).toInt())
         val wasChecked = steps[first.first] and first.second != 0
+        val keyboardTap = channel >= 6 && callbacks.value.onKeyboardTap != null
         var pending = panel == null
         var editing = panel != null
         editor.panelTouched = editing
@@ -712,6 +684,7 @@ private suspend fun PointerInputScope.handleStepGestures(
             editor.editingStep = null
             editor.originalNote = -1
             editor.editingControl = null
+            editor.confirmation = null
         }
         var previousPosition = down.position
         var control = if (editing) editor.editingControl else null
@@ -735,8 +708,13 @@ private suspend fun PointerInputScope.handleStepGestures(
             editor.editingStep = channel to step
             editor.originalNote = if (channel >= 6 && wasChecked) expression.value.note(channel, step) else -1
             editor.panelTouched = true
+            editor.confirmation = if (wasChecked) "Copied" else "Pasted"
             axisTracker = StepEditAxisTracker(0, previousPosition, selectionSlop)
-            if (!wasChecked) callbacks.value.onPasteStep(channel, step)
+            if (!wasChecked) {
+                // Paste applies expression to an existing hit. Commit only after the hold wins.
+                toggleCell(first)
+                callbacks.value.onPasteStep(channel, step)
+            }
             callbacks.value.onArmStep(channel, step, wasChecked)
         }
         if (editing) callbacks.value.onCopyStep(channel, step)
@@ -746,21 +724,25 @@ private suspend fun PointerInputScope.handleStepGestures(
                 toggleCell(cell)
             }
         }
-        fun beginPainting() {
+        var lockLane = false
+        fun beginPainting(position: Offset) {
+            lockLane = lockPaintLane(position - down.position)
             pending = false
             previousPosition = down.position
             paint(first)
         }
-        fun paintStroke(from: Offset, to: Offset) {
+        fun paintStroke(startPoint: Offset, endPoint: Offset) {
+            val from = if (lockLane) startPoint.copy(y = down.position.y) else startPoint
+            val to = if (lockLane) endPoint.copy(y = down.position.y) else endPoint
             if (!from.x.isFinite() || !from.y.isFinite() || !to.x.isFinite() || !to.y.isFinite()) return
             val dx = to.x - from.x
             val dy = to.y - from.y
-            // Clip the segment to each column's face, excluding the gap. Visit rows in travel order.
+            // Clip the segment to each column. Visit rows in travel order.
             val columns = if (dx < 0f) PAGE_STEPS - 1 downTo 0 else 0 until PAGE_STEPS
             for (column in columns) {
                 val target = page * PAGE_STEPS + column
                 if (target >= sequenceLength.value) continue
-                val left = gridLeft + column * columnPitch
+                val left = column * stepSize.width
                 val right = left + stepSize.width
                 if (maxOf(from.x, to.x) < left || minOf(from.x, to.x) >= right) continue
                 val entry = if (dx > 0f) left else right
@@ -781,10 +763,7 @@ private suspend fun PointerInputScope.handleStepGestures(
             // Include a sample landing exactly on the leading edge of a cell.
             stepAt(to)?.let(::paint)
         }
-        if (!wasChecked) {
-            paint(first)
-            callbacks.value.onSelectStep(channel, step)
-        }
+        editor.pressed = channel to step
         try {
             while (true) {
                 val event = if (pending) {
@@ -810,7 +789,7 @@ private suspend fun PointerInputScope.handleStepGestures(
                         }
                         if (pending) {
                             if ((sample.position - down.position).getDistance() <= viewConfiguration.touchSlop) continue
-                            beginPainting()
+                            beginPainting(sample.position)
                         }
                         paintStroke(previousPosition, sample.position)
                         previousPosition = sample.position
@@ -826,7 +805,22 @@ private suspend fun PointerInputScope.handleStepGestures(
                     (pending && (pointer.position - down.position).getDistance() <= viewConfiguration.touchSlop)
                 ) {
                     if (lifted) {
-                        if (pending && wasChecked) paint(first)
+                        if (pending) {
+                            if (keyboardTap) {
+                                val interval = down.uptimeMillis - tappedAt
+                                val erase = wasChecked &&
+                                    first == previousTap &&
+                                    interval >= viewConfiguration.doubleTapMinTimeMillis &&
+                                    interval <= viewConfiguration.doubleTapTimeoutMillis
+                                callbacks.value.onKeyboardTap?.invoke(channel, step, erase)
+                                if (!erase && wasChecked) {
+                                    tapped = first
+                                    tappedAt = pointer.uptimeMillis
+                                }
+                            } else {
+                                paint(first)
+                            }
+                        }
                         pointer.consume()
                         break
                     }
@@ -834,13 +828,14 @@ private suspend fun PointerInputScope.handleStepGestures(
                     continue
                 }
                 pointer.consume()
-                if (pending) beginPainting()
+                if (pending) beginPainting(pointer.position)
                 if (editing) {
                     val previousAxis = axisTracker.axis
                     val movement = axisTracker.move(pointer.position)
                     if (axisTracker.axis != previousAxis) {
                         control = if (axisTracker.axis == 1) StepEditControl.PITCH else StepEditControl.GAIN
                         editor.editingControl = control
+                        editor.confirmation = null
                         pitchRemainder = 0f
                         firstGainMovement = true
                     }
@@ -870,154 +865,63 @@ private suspend fun PointerInputScope.handleStepGestures(
                 if (lifted) break
             }
         } finally {
+            editor.pressed = null
             editor.panelTouched = false
             if (editing) editor.panelRelease++
         }
     }
 }
 
-private fun DrawScope.drawStepColumn(
-    drawableSteps: List<DrawableStep>,
-    column: Int,
-    activeChannels: Int,
-    active: Boolean,
-    glow: Float,
-    selectedStepChannel: Int,
-    selectedStep: Int,
-    stepSize: Size,
-    faceSize: Size,
-    stepOutline: Path,
-    highlight: Color,
-    wheel: TrackLengthPreview?,
-    wheelDim: Float
-) {
-    if (faceSize.minDimension <= 0f) return
-    val borderWidth = 1.dp.toPx()
-    for (row in 0 until CHANNELS) {
-        val cell = drawableSteps[row * PAGE_STEPS + column]
-        val isActive = activeChannels and (1 shl cell.channel) != 0
-        if (active && !isActive) continue
-        val center = cell.offset + stepSize.center
-        if (!active) {
-            translate(center.x, center.y) { drawPath(stepOutline, Color.Black) }
-            if (isActive) continue
-        }
-        val color = if (wheel != null && wheel.channel == cell.channel && cell.enabled) {
-            val base = lerp(cell.baseColor, Color.Black, .55f * wheelDim)
-            lerp(base, highlight, glow * if (cell.checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS)
-        } else if (glow > 0f) {
-            lerp(cell.color, cell.flashColor, glow)
-        } else {
-            cell.color
-        }
-        val selected = cell.channel == selectedStepChannel && cell.step == selectedStep && cell.checked
-        val inset = if (selected) 4f * borderWidth else 2f * borderWidth
-        translate(center.x, center.y) {
-            val edgeColor = if (glow > 0f) lerp(color, highlight, glow * if (cell.checked) 1f else .65f) else color
-            scale(
-                (1f - inset / faceSize.width).coerceAtLeast(0f),
-                (1f - inset / faceSize.height).coerceAtLeast(0f),
-                pivot = Offset.Zero
-            ) {
-                drawPath(stepOutline, edgeColor)
-            }
-            if (glow > 0f) {
-                val innerInset = inset + 2f * borderWidth
-                scale(
-                    (1f - innerInset / faceSize.width).coerceAtLeast(0f),
-                    (1f - innerInset / faceSize.height).coerceAtLeast(0f),
-                    pivot = Offset.Zero
-                ) {
-                    drawPath(stepOutline, color)
-                }
-            }
-        }
-    }
+private const val LED_RADIUS = .14f
+
+internal fun exposedSteps(count: Int, pitch: Float, covered: Float): Int {
+    if (pitch <= 0f) return 0
+    return (count - floor(covered.coerceAtLeast(0f) / pitch).toInt()).coerceAtLeast(0)
 }
 
-private fun DrawScope.drawStepLabels(
-    drawableSteps: List<DrawableStep>,
-    column: Int,
-    keyboardTarget: ArmedStep?,
-    stepSize: Size,
-    faceSize: Size,
-    notePaint: android.graphics.Paint
-) {
-    if (faceSize.minDimension <= 0f) return
-    val borderWidth = 1.dp.toPx()
-    for (row in 0 until CHANNELS) {
-        val cell = drawableSteps[row * PAGE_STEPS + column]
-        val armed = keyboardTarget != null && cell.channel == keyboardTarget.channel && cell.step == keyboardTarget.step
-        if (armed && cell.checked && cell.enabled) {
-            val center = cell.offset + stepSize.center
-            // Keep the keyboard target visible independently of the selection outline.
-            val y = center.y + faceSize.height * .34f
-            val halfWidth = faceSize.width * .2f
-            val start = Offset(center.x - halfWidth, y)
-            val end = Offset(center.x + halfWidth, y)
-            drawLine(Color.Black, start, end, 4f * borderWidth)
-            drawLine(Color.White, start, end, 2f * borderWidth)
-        }
-        cell.label?.let { label ->
-            notePaint.color = label.color
-            notePaint.textSize = label.textSize
-            drawIntoCanvas {
-                it.nativeCanvas.drawText(
-                    label.text,
-                    cell.offset.x + stepSize.width / 2,
-                    cell.offset.y + stepSize.height / 2 + label.baselineOffset,
-                    notePaint
-                )
-            }
-        }
-    }
-}
+// Pull each group of four inward without shifting touch or accessibility bounds.
+internal fun stepCenterX(column: Int, pitch: Float) = (column + .5f + (1.5f - column % 4) * .036f) * pitch
 
-internal fun stepSquircle(size: Size): Path = Path().apply {
-    // Longer handles than a circle bow each quadrant out toward the corners.
-    val halfWidth = size.width / 2f
-    val halfHeight = size.height / 2f
-    val handleX = halfWidth * .72f
-    val handleY = halfHeight * .72f
-    moveTo(0f, -halfHeight)
-    cubicTo(handleX, -halfHeight, halfWidth, -handleY, halfWidth, 0f)
-    cubicTo(halfWidth, handleY, handleX, halfHeight, 0f, halfHeight)
-    cubicTo(-handleX, halfHeight, -halfWidth, handleY, -halfWidth, 0f)
-    cubicTo(-halfWidth, -handleY, -handleX, -halfHeight, 0f, -halfHeight)
-    close()
+private fun DrawScope.drawStepKey(
+    palette: SequencerPalette,
+    step: Int,
+    center: Offset,
+    side: Float,
+    pressed: Boolean,
+    velocity: Int,
+    dim: Float
+) {
+    val corner = CornerRadius(side * .14f)
+    val face = Size(side, side)
+    val topLeft = center - face.center
+    val depth = side * .035f
+    if (!pressed) {
+        drawRoundRect(Color.Black, topLeft + Offset(-depth, depth), face, corner)
+        drawRoundRect(palette.edge, topLeft + Offset(depth * .5f, -depth * .5f), face, corner)
+    }
+    val fill = if (pressed && !palette.lightMode) palette.depressed else palette.stepFace(step)
+    drawRoundRect(fill, topLeft, face, corner)
+    if (pressed && palette.lightMode) drawRoundRect(palette.edge, topLeft, face, corner, alpha = .3f)
+    drawCircle(palette.stepLight(velocity), side * LED_RADIUS, center)
+    if (dim > 0f) drawRoundRect(palette.body, topLeft, face, corner, alpha = dim * .75f)
 }
 
 private fun DrawScope.drawStepEditor(
+    palette: SequencerPalette,
     geometry: StepEditGeometry,
-    drawableSteps: List<DrawableStep>,
-    stepOutline: Path,
-    highlight: Color,
     notePaint: android.graphics.Paint,
-    noteColor: Int,
-    darkNoteColor: Int,
     editingControl: StepEditControl?,
+    confirmation: String?,
     editLabel: String,
     editPitchOffset: String?
 ) {
-    val cell = drawableSteps.getOrNull(geometry.cellIndex)
-    if (cell != null && cell.enabled && cell.checked) {
-        // Both boxes are drawn here; the info box has no touch target.
-        val panel = geometry.panel
-        val info = geometry.info
-        if (panel.width <= 0f) return
+    val info = geometry.info
+    if (info.size.minDimension > 0f) {
         val faceSize = info.size.minDimension
-        fun drawEditorFace(bounds: Rect) {
-            val factor = bounds.width / panel.width
-            translate(bounds.center.x, bounds.center.y) {
-                scale(factor, pivot = Offset.Zero) {
-                    drawPath(stepOutline, cell.color)
-                    drawPath(stepOutline, highlight, style = Stroke(1.dp.toPx() / factor))
-                }
-            }
-        }
-        drawEditorFace(panel)
-        drawEditorFace(info)
-        notePaint.color = if (cell.color.luminance() > .3f) darkNoteColor else noteColor
+        val corner = CornerRadius(faceSize * .14f)
+        drawRoundRect(palette.panel, info.topLeft, info.size, corner)
+        drawRoundRect(palette.selection, info.topLeft, info.size, corner, style = Stroke(1.dp.toPx()))
+        notePaint.color = android.graphics.Color.WHITE
         drawIntoCanvas {
             fun drawLabel(label: String, fontSize: Float, centerY: Float, height: Float) {
                 fitStepLabel(notePaint, label, fontSize, faceSize * .78f, height)
@@ -1031,12 +935,12 @@ private fun DrawScope.drawStepEditor(
             val caption = when (editingControl) {
                 StepEditControl.GAIN -> "↕ Vol"
                 StepEditControl.PITCH -> if (editPitchOffset == null) "↔ Pitch" else "↔ Pitch $editPitchOffset"
-                null -> "↔ Pitch"
+                null -> confirmation ?: "↔ Pitch"
             }
             drawLabel(caption, 12.dp.toPx(), info.center.y - faceSize * .15f, faceSize * .24f)
             val valueSize = if (editingControl == null) 12.dp else 19.dp
             drawLabel(
-                if (editingControl == null) "↕ Vol" else editLabel,
+                editLabel,
                 valueSize.toPx(),
                 info.center.y + faceSize * .15f,
                 faceSize * .32f
@@ -1044,6 +948,8 @@ private fun DrawScope.drawStepEditor(
         }
     }
 }
+
+internal fun lockPaintLane(start: Offset): Boolean = abs(start.x) >= 2f * abs(start.y)
 
 // 0 waits, 1 selects pitch, 2 selects gain.
 internal fun stepEditAxis(displacement: Offset, slop: Float): Int {
@@ -1088,8 +994,7 @@ internal class StepEditAxisTracker(
 
 private data class StepEditGeometry(
     val panel: Rect,
-    val info: Rect,
-    val cellIndex: Int
+    val info: Rect
 )
 
 internal fun stepEditInfoBounds(panel: Rect, gap: Float): Rect {
@@ -1101,41 +1006,4 @@ internal fun stepEditInfoBounds(panel: Rect, gap: Float): Rect {
         Offset(left, top),
         infoSize
     )
-}
-
-private data class StepGridLabel(
-    val text: String,
-    val textSize: Float,
-    val baselineOffset: Float,
-    val color: Int
-)
-
-private data class DrawableStep(
-    val baseColor: Color,
-    val color: Color,
-    val flashColor: Color,
-    val offset: Offset,
-    val channel: Int,
-    val step: Int,
-    val enabled: Boolean,
-    val checked: Boolean,
-    val velocity: Int,
-    val dimmed: Boolean,
-    val labelKey: Int,
-    val label: StepGridLabel?
-)
-
-internal fun velocityColor(velocity: Int): Color {
-    val value = velocity.coerceIn(0, 100)
-    val grey = Color(0xFF78848A)
-    val green = Color(0xFF4CAF50)
-    val yellow = Color(0xFFFFFF00)
-    val orange = Color(0xFFFFA200)
-    val softBlue = Color(0xFF9ABCC6)
-    return when {
-        value <= 25 -> lerp(grey, green, value / 25f)
-        value <= 50 -> lerp(green, yellow, (value - 25) / 25f)
-        value <= 75 -> lerp(yellow, orange, (value - 50) / 25f)
-        else -> lerp(orange, softBlue, (value - 75) / 25f)
-    }
 }

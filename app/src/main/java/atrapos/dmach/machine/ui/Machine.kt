@@ -2,6 +2,7 @@ package atrapos.dmach.machine.ui
 
 import android.os.SystemClock
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -32,9 +34,14 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings as SettingsIcon
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,23 +51,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -73,8 +87,9 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -82,62 +97,58 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.dropUnlessResumed
 import atrapos.dmach.R
 import atrapos.dmach.core.AppIcons
-import atrapos.dmach.core.DarkMediumText
-import atrapos.dmach.core.DarkSmallLabel
-import atrapos.dmach.core.OptionsDialog
 import atrapos.dmach.core.PredictiveBackProgress
 import atrapos.dmach.core.hapticClick
 import atrapos.dmach.data.Channel
 import atrapos.dmach.data.FocusEffect
-import atrapos.dmach.data.LfoDestinations
-import atrapos.dmach.data.Pan
 import atrapos.dmach.data.Patch
-import atrapos.dmach.data.StepExpression
 import atrapos.dmach.data.Steps
 import atrapos.dmach.machine.state.Action
 import atrapos.dmach.machine.state.ArmStepAction
+import atrapos.dmach.machine.state.ArmedStep
 import atrapos.dmach.machine.state.BassTouchesAction
 import atrapos.dmach.machine.state.ChangeLfoAction
-import atrapos.dmach.machine.state.ChangePanAction
 import atrapos.dmach.machine.state.ChangePatchAction
-import atrapos.dmach.machine.state.ChangePositionAction
 import atrapos.dmach.machine.state.ChangeSequenceAction
 import atrapos.dmach.machine.state.ChangeSettingsAction
 import atrapos.dmach.machine.state.ChangeStepsAction
-import atrapos.dmach.machine.state.ChangeSwingAction
-import atrapos.dmach.machine.state.ChangeTempoAction
-import atrapos.dmach.machine.state.ChannelTapAction
+import atrapos.dmach.machine.state.ChangeThemeAction
 import atrapos.dmach.machine.state.ConfigAction
 import atrapos.dmach.machine.state.CopyStepAction
 import atrapos.dmach.machine.state.CutEffectsAction
 import atrapos.dmach.machine.state.DebugAction
+import atrapos.dmach.machine.state.DeletePageAction
+import atrapos.dmach.machine.state.DisarmStepAction
 import atrapos.dmach.machine.state.DismissAction
+import atrapos.dmach.machine.state.DraftEdit
+import atrapos.dmach.machine.state.EditAvailability
+import atrapos.dmach.machine.state.EditKind
 import atrapos.dmach.machine.state.ExportAction
 import atrapos.dmach.machine.state.ExportFileAction
 import atrapos.dmach.machine.state.FocusAction
+import atrapos.dmach.machine.state.KeyboardStepAction
 import atrapos.dmach.machine.state.PanicAction
 import atrapos.dmach.machine.state.PasteStepAction
 import atrapos.dmach.machine.state.PlayPauseAction
 import atrapos.dmach.machine.state.RatchetRateAction
 import atrapos.dmach.machine.state.ReleaseBassPadAction
+import atrapos.dmach.machine.state.RestoreEditAction
 import atrapos.dmach.machine.state.ResumeAction
 import atrapos.dmach.machine.state.SelectChannelAction
-import atrapos.dmach.machine.state.SelectSettingAction
-import atrapos.dmach.machine.state.SelectStepAction
 import atrapos.dmach.machine.state.SetEffectBypassAction
 import atrapos.dmach.machine.state.StepGainDragAction
 import atrapos.dmach.machine.state.StepNoteAction
 import atrapos.dmach.machine.state.TrackLengthAction
-import atrapos.dmach.machine.state.TrackVolumeAction
 import atrapos.dmach.machine.state.ViewState
+import atrapos.dmach.machine.state.VoiceSoundAction
 import atrapos.dmach.playback.RatchetCommand
 import atrapos.dmach.settings.BooleanSetting
 import atrapos.dmach.settings.Settings
+import atrapos.dmach.settings.ThemeChoice
 import atrapos.dmach.theme.AppTheme
 import atrapos.dmach.theme.MutedChannel
-import atrapos.dmach.theme.PresetOutline
-import kotlinx.collections.immutable.PersistentList
-import kotlinx.collections.immutable.toPersistentList
+
+internal val sequencerFont = FontFamily(Font(R.font.chakra_petch_medium))
 
 @Composable
 private fun patchConfirmation(settings: Settings, reset: Boolean): String {
@@ -152,10 +163,15 @@ private fun patchConfirmation(settings: Settings, reset: Boolean): String {
         if (reset) stringResource(R.string.scope_effects) else null
     )
     if (scope.isEmpty()) return stringResource(R.string.nothing_randomized)
-    return stringResource(
+    val prompt = stringResource(
         if (reset) R.string.confirm_reset_patch else R.string.confirm_randomize_patch,
         scope.joinToString(", ")
     )
+    return if (reset && settings.soundEnabled && !settings.sequenceEnabled) {
+        "$prompt\n\n${stringResource(R.string.reset_hidden_hits)}"
+    } else {
+        prompt
+    }
 }
 
 @Composable
@@ -167,12 +183,14 @@ fun Machine(
     onRatchetCommand: (Int, RatchetCommand, Int) -> Unit,
     modifier: Modifier = Modifier,
     soundName: String? = null,
-    confirmationSession: String = ""
+    confirmationSession: String = "",
+    history: EditAvailability? = null
 ) {
+    val palette = LocalSequencerPalette.current
     var showLive by rememberSaveable { mutableStateOf(false) }
     val recorder = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel<LiveRecorder>()
     LiveRecordingDialog(recorder)
-    val bandTint = if (showLive) MaterialTheme.colorScheme.onPrimary else Color.White
+    val bandTint = if (showLive) palette.body else palette.buttonInk(palette.toolbar(3), palette.label)
     val bandFilter = remember(bandTint) {
         // Tint the grayscale ink and let the button background show through the paper.
         ColorFilter.colorMatrix(
@@ -187,6 +205,9 @@ fun Machine(
         )
     }
     var effectsPanel by rememberSaveable { mutableStateOf<String?>(null) }
+    // A sequencer shortcut can open an effect even when the rail is normally hidden.
+    val editingEffect = effectsPanel != null && effectsPanel != "LFO"
+    val fxVisible = state.settings.focusFxVisible || editingEffect
     // A rotation keeps the ViewModel. A restored process must never revive an old confirmation.
     var showResetConfirmation by key(confirmationSession, state.lfoSource) {
         rememberSaveable { mutableStateOf(false) }
@@ -195,13 +216,16 @@ fun Machine(
         rememberSaveable { mutableStateOf(false) }
     }
     var randomizeConfirmed by rememberSaveable { mutableStateOf(false) }
-    var bassPage by rememberSaveable { mutableIntStateOf(-1) }
+    var voiceMenu by remember(state.lfoSource) { mutableIntStateOf(-1) }
+    var lastVoice by remember(state.lfoSource) { mutableIntStateOf(-1) }
+    var lastVoiceTap by remember { mutableLongStateOf(0L) }
+    val tapConfig = LocalViewConfiguration.current
+    var bassPage by rememberSaveable { mutableIntStateOf(0) }
     var synthPage by rememberSaveable { mutableIntStateOf(0) }
-    var sequencerKeysPage by rememberSaveable { mutableStateOf<KeysDestination?>(null) }
-    var sequencerReturnChannel by rememberSaveable { mutableIntStateOf(Channel.NONE_ID) }
     LaunchedEffect(state.showFocus) { if (!state.showFocus) effectsPanel = null }
     val context = LocalContext.current
     var selectedPage by rememberSaveable { mutableIntStateOf(0) }
+    var waitingForPage by rememberSaveable { mutableStateOf(false) }
     val lastPage = (state.steps.value - 1) / Patch.PAGE_STEPS
     var wheel by remember(state.lfoSource) { mutableStateOf<TrackLengthPreview?>(null) }
     val activeWheel = wheel?.takeIf { it.held }
@@ -218,15 +242,53 @@ fun Machine(
         }
     }
     var wheelText by remember { mutableStateOf("") }
-    val playhead = rememberSequencerPlayhead(state.isPlaying, state.tempo.value, state.swing.value, showLive)
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    val gridVisible = !state.showFocus || state.selectedChannel == Channel.NONE_ID || backProgress != 0f
+    val keys = remember { SequencerKeys() }
+    var recordMode by key(confirmationSession) { rememberSaveable { mutableStateOf(RecordMode.OFF) } }
+    val capture = if (state.isPlaying && !state.showFocus) recordMode else RecordMode.OFF
+    val staticHighlight = staticGridHighlight()
+    val playhead = rememberSequencerPlayhead(
+        state.isPlaying,
+        state.tempo.value,
+        state.swing.value,
+        showLive,
+        gridVisible,
+        staticHighlight,
+        capture != RecordMode.OFF
+    )
+    val manualTarget = state.armedTarget?.takeIf { capture == RecordMode.OFF && it.step < state.steps.value }
+
+    val editor = remember(state.sequenceId, page, visibleSteps, showLive) { StepEditorState() }
+    val currentEditor by rememberUpdatedState(editor)
+    val follow = state.settings.follow
+    LaunchedEffect(playhead, follow, showLive, lastPage) {
+        if (!follow || lastPage == 0) waitingForPage = false
+        if (!follow || showLive || lastPage == 0) return@LaunchedEffect
+        // Observe boundaries, never fade frames. While editing, even a loop wrap cannot move the grid.
+        playhead.followPages(lastPage) {
+            val edit = currentEditor
+            wheel?.held == true || edit.pressed != null || edit.editingStep != null
+        }.collect { playing ->
+            when {
+                playing == PAGE_HELD -> waitingForPage = true
+                playing < 0 -> Unit
+                playing == selectedPage -> waitingForPage = false
+                !waitingForPage -> selectedPage = playing
+            }
+        }
+    }
 
     val shapeMedium = MaterialTheme.shapes.medium
     val paddingSmall = 2.dp
-    val toolbarControlGap = 2.dp
-    val toolbarIconGap = toolbarControlGap + 2.5.dp + with(LocalDensity.current) { 2.toDp() }
-    val toolbarGroupGap = 5.dp
+    val quickWidth = key(confirmationSession) { rememberSaveable { mutableFloatStateOf(0f) } }
+    val quickMemory = key(confirmationSession) { rememberSaveableStateHolder() }
     val currentOnAction by rememberUpdatedState(onAction)
-    val onSettingsClick = dropUnlessResumed(block = { currentOnAction(ConfigAction) })
+    var configuringTiming by rememberSaveable { mutableStateOf(false) }
+    val openTiming = dropUnlessResumed {
+        configuringTiming = true
+        currentOnAction(ConfigAction)
+    }
 
     LifecycleResumeEffect(Unit) {
         currentOnAction(ResumeAction)
@@ -236,7 +298,6 @@ fun Machine(
         }
     }
 
-    var backProgress by remember { mutableFloatStateOf(0f) }
     PredictiveBackProgress(
         onProgress = { backProgress = it },
         onBack = { if (showLive) showLive = false else currentOnAction(FocusAction(false)) },
@@ -245,96 +306,33 @@ fun Machine(
             (state.showFocus || showLive)
     )
 
-    var copiedPage by remember(state.presetKey, state.lfoSource, state.steps.value) {
-        mutableStateOf<PersistentList<Int>?>(null)
-    }
-    var copiedExpression by remember(state.presetKey, state.lfoSource, state.steps.value) {
-        mutableStateOf<StepExpression?>(null)
-    }
-    var copiedSource by remember(state.steps.value) { mutableIntStateOf(0) }
-
-    val instrumentVisible = state.showFocus && effectsPanel == null
-    val retroKeysVisible = instrumentVisible && state.selectedChannel == 7 && synthPage == 0
-    val bassKeysVisible = instrumentVisible && state.selectedChannel == 6 && bassPage == -1
-    val visibleKeysPage = when {
-        retroKeysVisible -> KeysDestination.RETRO
-        bassKeysVisible -> KeysDestination.BASS
-        else -> null
-    }
-    LaunchedEffect(visibleKeysPage) {
-        if (sequencerKeysPage != visibleKeysPage) sequencerKeysPage = null
-    }
-    val cyclingKeys = visibleKeysPage != null && visibleKeysPage == sequencerKeysPage
-    val keyboardDestination = when {
-        cyclingKeys -> if (retroKeysVisible) KeysDestination.BASS else KeysDestination.SEQUENCER
-        retroKeysVisible || bassKeysVisible -> null
-        state.showFocus && state.selectedChannel == 6 -> KeysDestination.BASS
-        else -> KeysDestination.RETRO
-    }
-    val keyboardDescription = when (keyboardDestination) {
-        KeysDestination.BASS -> R.string.description_open_bass
-        KeysDestination.RETRO -> R.string.description_open_synth
-        KeysDestination.SEQUENCER -> R.string.description_exit_focus
-        null -> if (bassKeysVisible) R.string.description_bass_keys_active else R.string.description_retro_keys_active
-    }
-    val onOpenKeys: () -> Unit = {
-        if (!state.showFocus) sequencerReturnChannel = state.selectedChannel
-        if (!state.showFocus || cyclingKeys) sequencerKeysPage = keyboardDestination
-        when (keyboardDestination) {
-            KeysDestination.RETRO -> {
-                effectsPanel = null
-                synthPage = 0
-                currentOnAction(FocusAction(show = true, channel = 7))
-            }
-            KeysDestination.BASS -> {
-                effectsPanel = null
-                bassPage = -1
-                currentOnAction(FocusAction(show = true, channel = 6))
-            }
-            KeysDestination.SEQUENCER -> currentOnAction(FocusAction(show = false, channel = sequencerReturnChannel))
-            null -> Unit
-        }
-    }
-
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
+            .background(palette.body)
             .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical))
             .padding(start = paddingSmall, top = paddingSmall)
     ) {
         // Budget the shared toolbar controls using the current text scale.
         val density = LocalDensity.current
-        val indicatorGap = 1.dp
-        val settingsStartPadding = 4.dp
-        val settingsEndPadding = 1.dp + 1.dp // Outline stroke plus inner clearance.
-        val progressToStepsGap = with(density) { 9.toDp() }
         val fontScale = density.fontScale.coerceAtLeast(1f)
-        val measurer = rememberTextMeasurer()
-        val smallStyle = MaterialTheme.typography.labelSmall
-        val valueStyle = MaterialTheme.typography.bodyMedium
-        fun indicatorWidth(title: String, value: String) = maxOf(
-            measurer.measure(title, smallStyle).size.width,
-            measurer.measure(value, valueStyle).size.width
-        )
-        val stepsTextWidthPx = indicatorWidth(stringResource(R.string.steps).uppercase(), "64")
-        val bpmTextWidthPx = indicatorWidth(stringResource(R.string.bpm).uppercase(), "300")
-        val swingWidth = indicatorWidth(stringResource(R.string.swing).uppercase(), "100%")
-        val stepsWidth = with(density) { stepsTextWidthPx.toDp() }
-        val bpmWidth = with(density) { bpmTextWidthPx.toDp() }
-        val swingColumnWidth = with(density) { swingWidth.toDp() }
-        val settingsWidth = stepsWidth + bpmWidth + swingColumnWidth + indicatorGap * 2 +
-            settingsStartPadding + settingsEndPadding
-        val previousProgressWidth = with(density) {
-            (stepsTextWidthPx + bpmTextWidthPx).toDp() + toolbarControlGap
-        } * 1.6f
-        val progressLightSize =
-            minOf(10.dp, (previousProgressWidth - 15.dp).coerceAtLeast(0.dp) / 16f) * 1.1f * 1.25f * 1.1f
-        val pageProgressSize = (progressLightSize * 4f + 3.dp).coerceAtLeast(32.dp)
+        val timingWidth = 38.dp * fontScale
+        val timingGap = 2.dp
+        val timing = remember(state.lfoSource) { TimingDrag() }
         val toolbarButtonWidth = (maxWidth * .055f).coerceIn(36.dp, 56.dp)
         val voiceButtonWidth = (maxWidth * .06f).coerceIn(36.dp, 64.dp) - paddingSmall
         val buttonWidth = ((toolbarButtonWidth + voiceButtonWidth) / 2f * 1.1f).coerceAtLeast(48.dp)
-        val railWidth = buttonWidth + paddingSmall
+        val fxWidth = if (state.selectedChannel in 0..5) buttonWidth - 4.dp else buttonWidth
         val voiceRailWidth = buttonWidth.coerceAtLeast(76.dp) * fontScale + paddingSmall
+        val voiceGap = if (state.showFocus) 6.dp else 4.dp
+        val drumWidthWithFx = maxWidth - voiceRailWidth - voiceGap - paddingSmall - fxWidth
+        val controls = if (!state.showFocus && state.selectedChannel in state.voiceSettings.indices) {
+            remember(quickWidth, maxWidth, voiceRailWidth, keys.open) {
+                QuickPanel(quickWidth, maxWidth, voiceRailWidth + voiceGap, keys.open)
+            }
+        } else {
+            null
+        }
         val wheelRightEdge = with(density) { (maxWidth - paddingSmall - 6.dp).toPx() }
         val toolbarHeight = (maxHeight * .18f).coerceIn(56.dp, 80.dp)
         val toolbarButtonSize = toolbarHeight - paddingSmall
@@ -342,8 +340,17 @@ fun Machine(
         val toolbarRowHeight = maxOf(compactButtonSize + paddingSmall, 48.dp * fontScale)
         val voiceRowsHeight = maxHeight - toolbarRowHeight - paddingSmall * sequencerChannelOrder.size
         val voiceRowHeight = (voiceRowsHeight / sequencerChannelOrder.size).coerceAtLeast(0.dp)
-        val compactIconSize = 32.dp * .9f * 1.1f * 1.1f
-        val transportWidth = buttonWidth - 2.dp
+        // Keep room for the preset title on narrow displays.
+        val transportWidth = (maxWidth * .054f).coerceIn(32.dp, buttonWidth - 2.dp)
+        val transportSlot = Modifier.width(transportWidth).height(compactButtonSize)
+        // Fit four square faces beside the seven transport slots and the timing controls.
+        var presetHeight by remember { mutableStateOf(35.dp * fontScale + 8.dp) }
+        val previewBudget = maxWidth - transportWidth * 7 - paddingSmall * 7 - 8.dp -
+            timingWidth * 3 - timingGap * 2 - 88.dp
+        val faceLimit = (previewBudget / 4 - 2.dp).coerceAtLeast(26.dp)
+        val previewSide = minOf(presetHeight + 4.dp, compactButtonSize, faceLimit)
+        val sliderStart = transportWidth + paddingSmall * 2
+        val travel = with(density) { (maxWidth - sliderStart).toPx() }
         val bank = if (state.showFocus) {
             when (state.selectedChannel) {
                 6 -> "Bass"
@@ -364,19 +371,23 @@ fun Machine(
                 state.selectedChannel
             }
             androidx.compose.runtime.DisposableEffect(recorder) { onDispose { recorder.stop() } }
-            LiveSurface(
-                state,
-                liveChannel,
-                playhead,
-                liveRetracted,
-                recorder,
-                { liveRetracted = !liveRetracted },
-                (transportWidth + paddingSmall) * 3,
-                toolbarRowHeight,
-                { voice, rate -> onAction(RatchetRateAction(state.presetKey, voice, rate)) },
-                onRatchetCommand,
-                currentOnAction
-            )
+            FocusTheme {
+                CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.labelSmall) {
+                    LiveSurface(
+                        state,
+                        liveChannel,
+                        playhead,
+                        liveRetracted,
+                        recorder,
+                        { liveRetracted = !liveRetracted },
+                        (transportWidth + paddingSmall) * 3,
+                        toolbarRowHeight,
+                        { voice, rate -> onAction(RatchetRateAction(state.presetKey, voice, rate)) },
+                        onRatchetCommand,
+                        currentOnAction
+                    )
+                }
+            }
         }
         Column(Modifier.fillMaxSize()) machineBody@{
             Row(
@@ -394,38 +405,57 @@ fun Machine(
                         .padding(start = paddingSmall),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        icon = AppIcons.pencilTip,
-                        description = if (state.showFocus && !showLive) {
-                            R.string.description_exit_focus
-                        } else {
-                            R.string.description_focus
-                        },
-                        selected = state.showFocus && !showLive,
-                        unselectedTint = Color.White,
-                        iconOverlay = { tint ->
-                            // Continue the existing stroke from its left edge in the 24-unit viewport.
-                            val unit = size.minDimension / 24f
-                            val strokeEdge = center + Offset(-11f * unit, 8.5f * unit)
-                            drawLine(tint, strokeEdge, strokeEdge - Offset(6.dp.toPx(), 0f), strokeWidth = unit)
-                        },
-                        modifier = Modifier.width(transportWidth).height(compactButtonSize),
-                        iconPadding = AppTheme.dimens.paddingMedium * .9f,
-                        onClick = {
-                            currentOnAction(FocusAction(showLive || !state.showFocus))
-                            showLive = false
-                        }
-                    )
-                    Spacer(Modifier.width(paddingSmall))
                     val waitingToPlay = state.transportRequested && !state.isPlaying
                     IconButton(
                         icon = if (waitingToPlay) Icons.Filled.Close else Icons.Filled.PlayArrow,
                         description = if (waitingToPlay) R.string.cancel else R.string.description_play,
                         selected = state.isPlaying,
-                        modifier = Modifier.width(transportWidth).height(compactButtonSize),
+                        unselectedBackground = palette.panel,
+                        unselectedTint = palette.label,
+                        selectedBackground = palette.selection,
+                        selectedTint = palette.body,
+                        modifier = transportSlot,
                         iconPadding = AppTheme.dimens.paddingMedium * .9f,
                         onClick = dropUnlessResumed {
                             currentOnAction(PlayPauseAction)
+                        }
+                    )
+                    Spacer(Modifier.width(paddingSmall))
+                    val hasSelectedVoice = state.selectedChannel in ChannelName.entries.indices
+                    SequencerMenu(
+                        modifier = transportSlot,
+                        editing = state.showFocus && !showLive,
+                        history = history,
+                        onRestore = { currentOnAction(RestoreEditAction(it)) },
+                        doubleTapTogglesFocus = !showLive && (state.showFocus || hasSelectedVoice),
+                        onVoiceSettings = if (hasSelectedVoice) {
+                            { voiceMenu = state.selectedChannel }
+                        } else {
+                            null
+                        },
+                        onEdit = {
+                            currentOnAction(FocusAction(showLive || !state.showFocus))
+                            showLive = false
+                        },
+                        onTheme = { currentOnAction(ChangeThemeAction(it)) },
+                        onSettings = {
+                            configuringTiming = false
+                            currentOnAction(ConfigAction)
+                        },
+                        onExport = { currentOnAction(ExportAction) },
+                        onReset = { if (state.settingsReady) showResetConfirmation = true },
+                        onDebug = hapticClick { currentOnAction(DebugAction(state.debug)) },
+                        onRandomize = {
+                            when {
+                                !state.settings.isAnyEnabled -> Toast.makeText(
+                                    context,
+                                    R.string.nothing_randomized,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                randomizeConfirmed || state.settings.randomizeConfirmed ->
+                                    currentOnAction(ChangePatchAction.Randomize(state.settings))
+                                else -> showRandomizeConfirmation = true
+                            }
                         }
                     )
                     Row(
@@ -434,7 +464,6 @@ fun Machine(
                             .fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically
                     ) transport@{
-                        val transportSlot = Modifier.width(transportWidth).height(compactButtonSize)
                         Spacer(Modifier.width(paddingSmall))
                         Image(
                             painter = painterResource(R.drawable.live_band),
@@ -444,188 +473,199 @@ fun Machine(
                                 .semantics { selected = showLive }
                                 .clickable(role = Role.Button) { showLive = !showLive }
                                 .background(
-                                    if (showLive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
+                                    if (showLive) palette.selection else palette.toolbar(3),
                                     MaterialTheme.shapes.small
                                 )
                         )
                         if (showLive) return@transport
                         Spacer(Modifier.width(6.dp))
                         PatternControls(
+                            sequence = state.sequence,
+                            expression = state.performance.expression,
                             page = page,
                             length = visibleSteps.value,
                             playhead = playhead,
-                            onPageChange = { selectedPage = it },
+                            source = state.lfoSource,
+                            presetKey = state.presetKey,
+                            committedSteps = state.steps,
+                            onPageDelete = if (state.showFocus || activeWheel != null) {
+                                null
+                            } else {
+                                { index ->
+                                    currentOnAction(DeletePageAction(index, state.steps))
+                                    if (selectedPage >= index && selectedPage > 0) selectedPage--
+                                }
+                            },
+                            onPageChange = { destination ->
+                                selectedPage = destination
+                                waitingForPage = follow &&
+                                    (
+                                        playhead.step < 0 ||
+                                            playhead.step / Patch.PAGE_STEPS != destination
+                                        )
+                            },
                             onPageAdd = { destination ->
                                 currentOnAction(
                                     ChangeStepsAction(Steps((destination + 1) * Patch.PAGE_STEPS))
                                 )
                                 selectedPage = destination
+                                waitingForPage = follow
                             },
-                            onPageCopy = { source ->
-                                copiedSource = source
-                                copiedExpression = state.performance.expression
-                                copiedPage = state.sequence
-                            },
-                            onPagePaste = { destination ->
-                                copiedPage?.let { copied ->
-                                    currentOnAction(
-                                        ChangeSequenceAction.Paste(
-                                            state.sequenceId + 1,
-                                            copied,
-                                            checkNotNull(copiedExpression),
-                                            sourcePage = copiedSource,
-                                            destinationPage = destination
-                                        )
-                                    )
-                                }
-                            },
-                            onPageCopyClear = {
-                                copiedPage = null
-                                copiedExpression = null
-                            },
-                            buttonHeight = compactButtonSize.coerceAtMost(50.dp)
+                            onPagePaste = { currentOnAction(it) },
+                            buttonHeight = previewSide
                         )
                         Spacer(Modifier.width(2.dp))
                         Row(
                             Modifier.weight(1f).height(IntrinsicSize.Min)
-                                .clip(shapeMedium).border(1.dp, PresetOutline, shapeMedium),
+                                .onSizeChanged { presetHeight = with(density) { it.height.toDp() } }
+                                .clip(shapeMedium).border(1.dp, palette.edge, shapeMedium),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val presetTitle = if (bank == null) {
+                                state.title
+                            } else {
+                                soundName ?: ChannelName.entries[state.selectedChannel].name
+                            }
                             Column(
                                 Modifier.weight(1f).fillMaxHeight()
-                                    .clickable(role = Role.Button, onClick = dropUnlessResumed { onClickPatch(bank) })
+                                    .combinedClickable(
+                                        role = Role.Button,
+                                        onClick = dropUnlessResumed { onClickPatch(bank) },
+                                        onLongClick = {
+                                            Toast.makeText(context, presetTitle, Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
                                     .padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Text(
                                     stringResource(R.string.preset_manager).uppercase(),
+                                    color = palette.voiceLabel,
                                     fontSize = 9.sp,
                                     lineHeight = 11.sp,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (bank == null) {
-                                        state.title
-                                    } else {
-                                        soundName ?: ChannelName.entries[state.selectedChannel].name
-                                    },
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = valueStyle,
+                                    text = presetTitle,
+                                    color = palette.label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = sequencerFont),
+                                    overflow = TextOverflow.Ellipsis,
                                     softWrap = false,
                                     maxLines = 1
                                 )
                             }
-                            Row(
-                                Modifier.width(settingsWidth).fillMaxHeight()
-                                    .clickable(
-                                        role = Role.Button,
-                                        onClickLabel = stringResource(R.string.touch_for_options),
-                                        onClick = onSettingsClick
-                                    )
-                                    .padding(
-                                        start = settingsStartPadding,
-                                        end = settingsEndPadding,
-                                        top = 4.dp,
-                                        bottom = 4.dp
-                                    ),
-                                horizontalArrangement = Arrangement.spacedBy(indicatorGap, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                TimingColumn(R.string.steps, state.steps.value.toString(), stepsWidth)
-                                TimingColumn(R.string.bpm, state.tempo.value.toString(), bpmWidth)
-                                TimingColumn(R.string.swing, "${state.swing.value}%", swingColumnWidth)
+                            key(state.lfoSource) {
+                                TimingColumn(
+                                    TimingControl.STEPS,
+                                    state.steps.value,
+                                    timingWidth,
+                                    travel,
+                                    timing,
+                                    onAction,
+                                    openTiming
+                                )
+                                Spacer(Modifier.width(timingGap))
+                                TimingColumn(
+                                    TimingControl.BPM,
+                                    state.tempo.value,
+                                    timingWidth,
+                                    travel,
+                                    timing,
+                                    onAction,
+                                    openTiming
+                                )
+                                Spacer(Modifier.width(timingGap))
+                                TimingColumn(
+                                    TimingControl.SWING,
+                                    state.swing.value,
+                                    timingWidth,
+                                    travel,
+                                    timing,
+                                    onAction,
+                                    openTiming
+                                )
                             }
                         }
-                        Spacer(Modifier.width(progressToStepsGap))
-                        key(state.lfoSource, state.selectedChannel) {
-                            MixerKnob(
-                                controlId = state.panId,
-                                initialValue = state.voicePans.getOrNull(state.selectedChannel)?.value
-                                    ?: state.pan?.value ?: .5f,
-                                description = stringResource(R.string.description_pan_hold),
-                                valueDescription = ::panLabel,
-                                enabled = state.selectedChannel != Channel.NONE_ID,
-                                onChange = { onAction(ChangePanAction(Pan(it), state.selectedChannel)) },
-                                iconSize = pageProgressSize
-                            )
-                            Spacer(Modifier.width(progressToStepsGap))
-                            VoiceVolumeControl(state, pageProgressSize, onAction)
-                        }
-                        if (state.showFocus) {
-                            // Reserve the Sequencer action area, less the CUT slot beside Keyboard.
-                            Spacer(Modifier.width(toolbarGroupGap + compactIconSize * 3 + toolbarIconGap * 3 - 4.dp))
-                        } else {
-                            Spacer(Modifier.width(toolbarGroupGap))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(toolbarIconGap),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val slot = Modifier.width(compactIconSize).height(compactButtonSize)
-                                ToolbarActionIcon(AppIcons.cut, R.string.description_panic, compactIconSize, slot) {
-                                    currentOnAction(PanicAction)
-                                }
-                                ToolbarActionIcon(
-                                    AppIcons.eraser,
-                                    R.string.description_reset,
-                                    compactIconSize,
-                                    slot,
-                                    onLongClick = hapticClick { currentOnAction(DebugAction(state.debug)) }
-                                ) { if (state.settingsReady) showResetConfirmation = true }
-                                ToolbarActionIcon(
-                                    AppIcons.fileDownload,
-                                    R.string.description_export,
-                                    compactIconSize,
-                                    slot
-                                ) {
-                                    currentOnAction(ExportAction)
-                                }
-                                ToolbarActionIcon(
-                                    AppIcons.casino,
-                                    R.string.description_random,
-                                    compactIconSize,
-                                    slot
-                                ) {
-                                    when {
-                                        !state.settings.isAnyEnabled -> Toast.makeText(
-                                            context,
-                                            R.string.nothing_randomized,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        randomizeConfirmed || state.settings.randomizeConfirmed ->
-                                            currentOnAction(ChangePatchAction.Randomize(state.settings))
-                                        else -> showRandomizeConfirmation = true
-                                    }
-                                }
+                        Spacer(Modifier.width(paddingSmall))
+                        IconButton(
+                            icon = AppIcons.cut,
+                            caption = "CUT",
+                            description = if (state.showFocus) {
+                                R.string.description_cut_effects
+                            } else {
+                                R.string.description_panic
+                            },
+                            selected = false,
+                            unselectedBackground = palette.toolbar(0),
+                            unselectedTint = palette.buttonInk(palette.toolbar(0), palette.label),
+                            modifier = transportSlot,
+                            onClick = dropUnlessResumed {
+                                currentOnAction(if (state.showFocus) CutEffectsAction else PanicAction)
                             }
-                        }
+                        )
+                        Spacer(Modifier.width(paddingSmall))
                     }
                 }
                 if (showLive) return@toolbar
-                if (state.showFocus) {
-                    Spacer(Modifier.width(4.dp))
-                    ToolbarActionIcon(
-                        AppIcons.cut,
-                        R.string.description_cut_effects,
-                        compactIconSize,
-                        Modifier.width(compactIconSize).height(compactButtonSize)
-                    ) { currentOnAction(CutEffectsAction) }
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    icon = AppIcons.keyboard,
-                    description = keyboardDescription,
-                    selected = retroKeysVisible || bassKeysVisible,
-                    unselectedBackground = Color.Transparent,
-                    modifier = Modifier
-                        .width(buttonWidth)
-                        .height(compactButtonSize),
-                    iconPadding = 0.dp,
-                    onClick = onOpenKeys
+                LfoShortcut(
+                    active = state.performance.lfos.any { it.enabled },
+                    selected = effectsPanel == "LFO",
+                    onClick = {
+                        if (!state.showFocus) currentOnAction(FocusAction(true))
+                        effectsPanel = if (effectsPanel == "LFO") null else "LFO"
+                    },
+                    modifier = transportSlot
                 )
+                Spacer(Modifier.width(paddingSmall))
+                RecordButton(
+                    voice = null,
+                    enabled = !state.showFocus,
+                    recording = !state.showFocus && recordMode != RecordMode.OFF,
+                    overdub = recordMode == RecordMode.OVERDUB,
+                    onTap = {
+                        if (recordMode == RecordMode.OFF) {
+                            recordMode = RecordMode.RECORD
+                        } else {
+                            recordMode = RecordMode.OFF
+                            currentOnAction(DisarmStepAction)
+                        }
+                    },
+                    onHold = {
+                        recordMode = if (recordMode == RecordMode.RECORD) RecordMode.OVERDUB else RecordMode.RECORD
+                    },
+                    modifier = transportSlot,
+                    pulse = if (capture != RecordMode.OFF) playhead else null
+                )
+                Spacer(Modifier.width(paddingSmall))
+                if (state.showFocus) {
+                    val fxLabel = stringResource(if (fxVisible) R.string.hide_fx_buttons else R.string.show_fx_buttons)
+                    FocusTheme {
+                        TextButton(
+                            text = "FX",
+                            buttonGroup = 3,
+                            selected = fxVisible,
+                            enabled = state.settingsReady,
+                            modifier = transportSlot.semantics { contentDescription = fxLabel },
+                            onClick = {
+                                if (editingEffect) effectsPanel = null
+                                currentOnAction(ChangeSettingsAction(BooleanSetting.FOCUS_FX_VISIBLE, !fxVisible))
+                            }
+                        )
+                    }
+                } else {
+                    val followLabel = stringResource(R.string.follow)
+                    TextButton(
+                        text = followLabel,
+                        selected = follow,
+                        enabled = state.settingsReady,
+                        uppercase = false,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = sequencerFont),
+                        enabledBackground = if (follow) palette.voiceSelected else palette.toolbar(3),
+                        modifier = transportSlot.semantics { contentDescription = followLabel },
+                        content = { _ -> FollowGlyph(follow) },
+                        onClick = { currentOnAction(ChangeSettingsAction(BooleanSetting.FOLLOW, !follow)) }
+                    )
+                }
             }
             if (showLive) return@machineBody
             Row {
@@ -636,11 +676,12 @@ fun Machine(
                         .padding(start = paddingSmall, top = paddingSmall),
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    sequencerChannelOrder.forEach { index ->
+                    sequencerChannelOrder.forEachIndexed { row, index ->
                         val channelName = ChannelName.entries[index]
                         val isMuted = state.mutedChannels.contains(index)
-                        val colors = MaterialTheme.colorScheme
                         val selected = selectedLane == index
+                        val fill = palette.voiceButtonFill(selected, isMuted, row / 2)
+                        val selectedInk = palette.buttonInk(fill, palette.selection)
                         val accent = if (activeWheel?.channel == index) {
                             var bright by remember(activeWheel) { mutableStateOf(true) }
                             LaunchedEffect(activeWheel) {
@@ -649,27 +690,33 @@ fun Machine(
                                     bright = !bright
                                 }
                             }
-                            if (bright) colors.secondary else lerp(colors.outline, colors.secondary, .55f)
+                            if (bright) selectedInk else lerp(palette.edge, selectedInk, .55f)
                         } else {
-                            colors.secondary
+                            selectedInk
                         }
-                        val voiceShape = RoundedCornerShape(5.dp)
                         TextButton(
                             text = channelName.name,
                             uppercase = false,
                             selected = selected,
-                            enabledBackground = if (isMuted) MutedChannel else colors.surfaceContainerHigh,
-                            faceModifier = Modifier.padding(vertical = 1.dp)
-                                .border(1.dp, if (selected) accent else colors.outline, voiceShape),
-                            shape = voiceShape,
+                            enabledBackground = fill,
+                            faceModifier = Modifier.padding(vertical = 2.dp).voiceButtonFrame(palette),
+                            shape = voiceButtonShape,
                             content = {
-                                VoicePlateLabel(
-                                    index,
-                                    if (selected) accent else colors.onSurface,
-                                    Modifier.fillMaxSize(),
-                                    selectionInk = if (selected) accent else Color.Transparent,
-                                    fontSize = 15.sp
-                                )
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    if (selected) {
+                                        Spacer(
+                                            Modifier.align(Alignment.CenterStart)
+                                                .fillMaxHeight().width(3.dp).background(accent)
+                                        )
+                                    }
+                                    Text(
+                                        channelName.name,
+                                        color = if (selected) accent else palette.buttonInk(fill, palette.voiceLabel),
+                                        fontFamily = sequencerFont,
+                                        fontSize = 15.sp,
+                                        maxLines = 1
+                                    )
+                                }
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -703,17 +750,17 @@ fun Machine(
                                         if (cancelled == true) return@awaitEachGesture
                                         if (wheel?.held == true) return@awaitEachGesture
                                         val preview = TrackLengthPreview(index, maximum, saved)
+                                        preview.pointer = down.position - Offset(size.width.toFloat(), size.height / 2f)
                                         wheel = preview
                                         currentOnAction(SelectChannelAction(index))
-                                        wheelText = "‹ Steps ›"
+                                        wheelText = saved?.toString() ?: "Auto"
                                         var value = saved?.coerceAtMost(maximum) ?: (maximum + 1)
                                         var anchor = down.position.x
                                         var edge = 0
                                         var changed = false
-                                        var nextHint = SystemClock.uptimeMillis() + 1000
                                         var repeatAt = 0L
                                         fun move(delta: Int) {
-                                            // Auto occupies one wheel position immediately after the current global length.
+                                            // Auto follows the current global length.
                                             val next = (value + delta).coerceIn(1, Patch.STEPS + 1)
                                             if (next == value) return
                                             value = next
@@ -726,32 +773,23 @@ fun Machine(
                                         var released = false
                                         try {
                                             while (true) {
-                                                val now = SystemClock.uptimeMillis()
-                                                val deadline = if (edge != 0) repeatAt else nextHint
-                                                val event = if (changed && edge == 0) {
+                                                val event = if (edge == 0) {
                                                     awaitPointerEvent(PointerEventPass.Initial)
                                                 } else {
-                                                    withTimeoutOrNull((deadline - now).coerceAtLeast(1)) {
+                                                    val remaining = repeatAt - SystemClock.uptimeMillis()
+                                                    withTimeoutOrNull(remaining.coerceAtLeast(1)) {
                                                         awaitPointerEvent(PointerEventPass.Initial)
                                                     }
                                                 }
                                                 if (event == null) {
-                                                    if (edge != 0) {
-                                                        move(edge)
-                                                        repeatAt = SystemClock.uptimeMillis() + 130
-                                                    } else {
-                                                        wheelText =
-                                                            if (wheelText == "‹ Steps ›") {
-                                                                "‹ Swipe ›"
-                                                            } else {
-                                                                "‹ Steps ›"
-                                                            }
-                                                        nextHint = SystemClock.uptimeMillis() + 1000
-                                                    }
+                                                    move(edge)
+                                                    repeatAt = SystemClock.uptimeMillis() + 130
                                                     continue
                                                 }
                                                 val p = event.changes.firstOrNull { it.id == down.id } ?: break
-                                                if (p.isConsumed || !p.position.x.isFinite()) break
+                                                val point = p.position
+                                                if (p.isConsumed || !point.x.isFinite() || !point.y.isFinite()) break
+                                                preview.pointer = point - Offset(size.width.toFloat(), size.height / 2f)
                                                 p.consume()
                                                 val delta = ((p.position.x - anchor) / increment).toInt()
                                                 if (delta != 0) {
@@ -788,29 +826,56 @@ fun Machine(
                                     }
                                 },
                             muted = isMuted,
-                            onClick = { currentOnAction(ChannelTapAction(index, SystemClock.uptimeMillis())) }
+                            onClick = {
+                                // Select on the first release, even while a fader is being dragged.
+                                if (!selected) currentOnAction(SelectChannelAction(index))
+                                val now = SystemClock.uptimeMillis()
+                                val interval = now - lastVoiceTap
+                                val double = lastVoice == index &&
+                                    interval >= tapConfig.doubleTapMinTimeMillis &&
+                                    interval <= tapConfig.doubleTapTimeoutMillis
+                                lastVoiceTap = now
+                                lastVoice = if (double) -1 else index
+                                if (double) voiceMenu = index
+                            }
                         )
                     }
                 }
-                Spacer(Modifier.width(if (state.showFocus) 6.dp else 4.dp))
+                Spacer(Modifier.width(voiceGap))
                 Box(modifier = Modifier.weight(1f)) {
                     val focusVisible = state.showFocus && state.selectedChannel != Channel.NONE_ID
+                    val sequenceId = state.sequenceId
                     StepSequencer(
-                        sequenceId = state.sequenceId,
+                        covered = focusVisible,
+                        sequenceId = sequenceId,
                         sequence = state.sequence,
                         sequenceLength = visibleSteps,
                         committedSteps = state.steps,
                         mutedChannels = state.mutedChannels,
-                        tracks = remember(state.performance.tracks) { state.performance.tracks.toPersistentList() },
+                        laneLengths = remember(state.performance.tracks, state.steps) {
+                            LaneLengths.from(state.performance.tracks, state.steps)
+                        },
+                        staticHighlight = staticHighlight,
                         wheel = wheel,
-                        wheelText = wheelText,
                         page = page,
-                        playhead = if (focusVisible && backProgress == 0f) null else playhead,
+                        playhead = if (gridVisible) playhead else null,
+                        controls = controls,
                         expression = state.performance.expression,
-                        selectedStepChannel = state.selectedStepChannel,
-                        selectedStep = state.selectedStep,
-                        keyboardTarget = state.keyboardTarget,
-                        onSelectStep = { channel, step -> currentOnAction(SelectStepAction(channel, step)) },
+                        editor = editor,
+                        clipboardReady = state.clipboardReady,
+                        keys = if (focusVisible) null else keys,
+                        keyboardTarget = if (keys.open) manualTarget else state.keyboardTarget,
+                        onKeyboardTap = if (keys.open) {
+                            { channel, step, erase ->
+                                when {
+                                    capture != RecordMode.OFF -> currentOnAction(SelectChannelAction(channel))
+                                    erase -> currentOnAction(KeyboardStepAction(ArmedStep(channel, step), emptyList()))
+                                    else -> currentOnAction(ArmStepAction(channel, step))
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         onArmStep = { channel, step, copyStep ->
                             currentOnAction(ArmStepAction(channel, step, copyStep))
                         },
@@ -822,45 +887,27 @@ fun Machine(
                         onStepNoteChange = { channel, step, delta ->
                             currentOnAction(StepNoteAction(channel, step, delta))
                         },
-                        modifier = Modifier.padding(top = 4.dp, end = 4.dp),
+                        modifier = Modifier.padding(top = 4.dp, end = quickHandleWidth + quickHandleGap, bottom = 2.dp),
                         onSequenceChange = { sequence, cell ->
-                            currentOnAction(ChangeSequenceAction.Paint(state.sequenceId, sequence, cell))
+                            currentOnAction(ChangeSequenceAction.Paint(sequenceId, sequence, cell))
                         }
                     )
+                    if (controls != null) {
+                        QuickControls(
+                            state,
+                            controls,
+                            keys,
+                            quickMemory,
+                            onAction,
+                            onEffect = { effect ->
+                                currentOnAction(FocusAction(true))
+                                effectsPanel = effect.panel
+                            },
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                     if (focusVisible) {
-                        val alpha = 1f - backProgress
-                        Row(
-                            modifier = Modifier
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = alpha))
-                                .alpha(alpha)
-                                // Catch panel gutters so they cannot edit the sequencer underneath.
-                                .pointerInput(Unit) { detectTapGestures {} }
-                        ) {
-                            if (state.selectedChannel !in 6..7 && effectsPanel != "LFO") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxHeight()
-                                        .width(railWidth)
-                                        .padding(top = paddingSmall),
-                                    verticalArrangement = Arrangement.spacedBy(paddingSmall)
-                                ) {
-                                    (1..6).forEachIndexed { index, name ->
-                                        TextButton(
-                                            text = name.toString(),
-                                            selected = effectsPanel == null && state.selectedSetting == index,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .fillMaxSize(),
-                                            enabled = state.settingsSize > index,
-                                            radioButton = true,
-                                            onClick = {
-                                                effectsPanel = null
-                                                currentOnAction(SelectSettingAction(index))
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                        FocusEditor(alpha = 1f - backProgress) {
                             val activeEffect = effectsPanel
                             if (activeEffect == "LFO") {
                                 key(state.lfoSource) {
@@ -893,13 +940,12 @@ fun Machine(
                             } else if (state.selectedChannel == 6) {
                                 BassPanel(
                                     state.performance.bass,
-                                    state.settingId,
-                                    state.position,
+                                    QuickParameters.bassOutputGain.read(state, 6)
+                                        ?: QuickParameters.bassOutputGain.default,
                                     onAction,
                                     Modifier.weight(1f).padding(top = paddingSmall),
-                                    debug = state.debug,
                                     menuHeight = voiceRowHeight,
-                                    page = bassPage,
+                                    page = bassPage.coerceAtLeast(0),
                                     source = state.lfoSource,
                                     onPageChange = { bassPage = it }
                                 )
@@ -915,57 +961,64 @@ fun Machine(
                                     onPageChange = { synthPage = it }
                                 )
                             } else {
-                                val voice = state.selectedChannel
-                                val pad = state.voiceSettings.getOrNull(voice)?.getOrNull(state.selectedSetting)
-                                val names = remember(voice) { LfoDestinations.voiceTargets.getOrNull(voice)?.toMap() }
-                                ChaosPad(
-                                    settingId = state.settingId,
-                                    position = state.position,
-                                    horizontalText = pad?.let { names?.get(it.hIndex) } ?: state.hText,
-                                    verticalText = pad?.let { names?.get(it.vIndex) } ?: state.vText,
-                                    debug = state.debug,
-                                    voice = state.selectedChannel,
-                                    pad = state.selectedSetting,
-                                    tempo = state.tempo.value,
-                                    bassGate = state.bassGate,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(top = paddingSmall),
-                                    onPositionChange = { position ->
-                                        if (pad != null) {
-                                            currentOnAction(
-                                                ChangePositionAction(
-                                                    position,
-                                                    voice,
-                                                    state.selectedSetting,
-                                                    pad.hIndex,
-                                                    pad.vIndex
-                                                )
-                                            )
-                                        }
-                                    }
-                                )
+                                key(state.selectedChannel, state.lfoSource) {
+                                    DrumControls(
+                                        state,
+                                        onAction,
+                                        widthWithFx = drumWidthWithFx,
+                                        modifier = Modifier.weight(1f).padding(top = paddingSmall)
+                                    )
+                                }
                             }
                         }
                     }
+                    if (activeWheel != null) LaneLengthReadout(activeWheel, wheelText)
                 }
-                if (state.showFocus) {
-                    SequenceControls(
-                        modifier = Modifier.width(buttonWidth),
-                        effectsPanel = effectsPanel,
-                        bypassedEffects = state.bypassedEffects,
-                        onBypassChange = { effect, bypass -> currentOnAction(SetEffectBypassAction(effect, bypass)) },
-                        onEffectsPanel = { effect ->
-                            effectsPanel = if (effectsPanel == effect) null else effect
-                        }
-                    )
+                if (state.showFocus && fxVisible) {
+                    FocusTheme {
+                        SequenceControls(
+                            modifier = Modifier.padding(start = paddingSmall).width(fxWidth),
+                            effectsPanel = effectsPanel,
+                            bypassedEffects = state.bypassedEffects,
+                            onBypassChange = { effect, bypass ->
+                                currentOnAction(SetEffectBypassAction(effect, bypass))
+                            },
+                            onEffectsPanel = { effect ->
+                                effectsPanel = if (effectsPanel == effect) null else effect
+                            }
+                        )
+                    }
                 }
             }
+        }
+        if (!showLive && !state.showFocus) {
+            SequencerKeyboard(
+                keys,
+                ((maxHeight - toolbarRowHeight - 6.dp) * .75f).coerceAtLeast(0.dp),
+                controls,
+                state,
+                manualTarget,
+                recordMode,
+                onAction,
+                modifier = Modifier.align(Alignment.BottomEnd)
+            )
+        }
+        if (!showLive) {
+            TimingSlider(
+                timing,
+                Modifier.fillMaxWidth().height(toolbarRowHeight).padding(start = sliderStart).zIndex(2f)
+            )
         }
     }
 
     when {
-        showResetConfirmation -> OptionsDialog(
+        voiceMenu >= 0 -> VoiceMenu(
+            voice = voiceMenu,
+            onDismiss = { voiceMenu = -1 },
+            onBank = { onClickPatch(if (voiceMenu == 6) "Bass" else "Retro") },
+            onChange = { randomize -> currentOnAction(VoiceSoundAction(voiceMenu, randomize)) }
+        )
+        showResetConfirmation -> ConfirmChoice(
             text = patchConfirmation(state.settings, reset = true),
             option1Text = stringResource(R.string.yes),
             option2Text = stringResource(R.string.no),
@@ -976,7 +1029,7 @@ fun Machine(
             },
             onOption2 = { showResetConfirmation = false }
         )
-        showRandomizeConfirmation -> OptionsDialog(
+        showRandomizeConfirmation -> ConfirmChoice(
             text = patchConfirmation(state.settings, reset = false),
             option1Text = stringResource(R.string.yes),
             option2Text = stringResource(R.string.no),
@@ -989,16 +1042,19 @@ fun Machine(
             },
             onOption2 = { showRandomizeConfirmation = false }
         )
-        state.showConfig -> ConfigDialog(
+        state.showConfig && configuringTiming -> TimingDialog(
             configId = state.configId,
-            tempo = state.tempo,
-            swing = state.swing,
-            steps = state.steps,
+            tempo = state.tempo.value,
+            swing = state.swing.value,
+            steps = state.steps.value,
+            onAction = { edit, gesture ->
+                if (state.voiceSettings.isNotEmpty()) currentOnAction(DraftEdit(state.lfoSource, edit, gesture))
+            },
+            onDismiss = { currentOnAction(DismissAction) }
+        )
+        state.showConfig -> SettingsDialog(
             settings = state.settings,
-            onTempoChange = { currentOnAction(ChangeTempoAction(it)) },
-            onSwingChange = { currentOnAction(ChangeSwingAction(it)) },
-            onStepsChange = { currentOnAction(ChangeStepsAction(it)) },
-            onSettingsChange = { setting, enabled -> currentOnAction(ChangeSettingsAction(setting, enabled)) },
+            onChange = { setting, enabled -> currentOnAction(ChangeSettingsAction(setting, enabled)) },
             onDismiss = { currentOnAction(DismissAction) }
         )
         state.showExport -> ExportDialog(
@@ -1028,34 +1084,43 @@ fun Machine(
 
 internal enum class ChannelName { KICK, SNARE, CLAP, TOM, COWB, HIHAT, BASS, POLY }
 
-private enum class KeysDestination { RETRO, BASS, SEQUENCER }
+internal val voiceButtonShape = RoundedCornerShape(6.dp)
+
+internal fun SequencerPalette.voiceButtonFill(selected: Boolean, muted: Boolean, group: Int = 0): Color =
+    if (muted) MutedChannel else button(group, selected)
+
+internal fun Modifier.voiceButtonFrame(palette: SequencerPalette): Modifier =
+    clip(voiceButtonShape).border(1.dp, palette.voiceOutline, voiceButtonShape)
 
 @Composable
-private fun VoiceVolumeControl(state: ViewState, size: Dp, onAction: (Action) -> Unit) {
-    val channel = state.selectedChannel
-    val track = state.performance.tracks.getOrNull(channel)
-    MixerKnob(
-        controlId = state.panId,
-        initialValue = track?.volume ?: .5f,
-        description = stringResource(R.string.description_volume),
-        valueDescription = { if (it == .5f) "VOL" else volumeLabel(it) },
-        enabled = track != null,
-        onChange = { onAction(TrackVolumeAction(channel, it)) },
-        iconSize = size
-    )
+private fun FocusEditor(alpha: Float, content: @Composable RowScope.() -> Unit) {
+    FocusTheme {
+        Row(
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = alpha))
+                .alpha(alpha)
+                // Catch panel gutters so they cannot edit the sequencer underneath.
+                .pointerInput(Unit) { detectTapGestures {} },
+            content = content
+        )
+    }
 }
 
 @Composable
 internal fun RecordButton(
-    voice: Int,
+    voice: Int?,
     recording: Boolean,
     overdub: Boolean,
     onTap: () -> Unit,
     onHold: (() -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pulse: SequencerPlayhead? = null,
+    enabled: Boolean = true
 ) {
+    val palette = LocalSequencerPalette.current
     val configuration = LocalViewConfiguration.current
-    val description = "${ChannelName.entries[voice].name} ${stringResource(R.string.description_record)}"
+    val record = stringResource(R.string.description_record)
+    val description = if (voice == null) record else "${ChannelName.entries[voice].name} $record"
     val holdLabel = stringResource(R.string.description_overdub)
     CompositionLocalProvider(
         LocalViewConfiguration provides remember(configuration) {
@@ -1068,6 +1133,7 @@ internal fun RecordButton(
             modifier = modifier.clip(MaterialTheme.shapes.small)
                 .background(
                     when {
+                        voice == null -> palette.toolbar(2)
                         recording && overdub -> Color(0xFF22B6FF)
                         recording -> Color(0xFFD54C43)
                         else -> MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1079,6 +1145,7 @@ internal fun RecordButton(
                     if (recording && overdub) stateDescription = holdLabel
                 }
                 .combinedClickable(
+                    enabled = enabled,
                     role = Role.Button,
                     onLongClickLabel = holdLabel.takeIf { recording && onHold != null },
                     onLongClick = if (recording && onHold != null) hapticClick(onHold) else null,
@@ -1086,45 +1153,332 @@ internal fun RecordButton(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Spacer(
-                Modifier.size(12.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape)
-            )
+            if (voice == null) {
+                val color = when {
+                    !enabled -> Color.Gray
+                    !recording -> palette.buttonInk(palette.toolbar(2), palette.edge)
+                    overdub -> Color(0xFF22B6FF)
+                    else -> Color(0xFFFF594F)
+                }
+                Spacer(
+                    Modifier.size(18.dp).drawBehind {
+                        val alpha = if (pulse == null) 1f else .5f + pulse.glow * .5f
+                        drawCircle(color, alpha = alpha)
+                    }
+                )
+            } else {
+                Spacer(Modifier.size(12.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape))
+            }
         }
     }
 }
 
 @Composable
-private fun TimingColumn(label: Int, value: String, width: Dp) {
-    Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
-        DarkSmallLabel(stringResource(label).uppercase())
-        DarkMediumText(value)
+private fun LaneLengthReadout(preview: TrackLengthPreview, text: String) {
+    val palette = LocalSequencerPalette.current
+    val row = sequencerChannelOrder.indexOf(preview.channel)
+    val shape = RoundedCornerShape(6.dp)
+    Text(
+        ChannelName.entries[preview.channel].name + "  " + text,
+        color = palette.label,
+        fontFamily = sequencerFont,
+        fontSize = 16.sp,
+        modifier = Modifier.layout { measurable, constraints ->
+            val label = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+            val width = constraints.maxWidth
+            val height = constraints.maxHeight
+            val gap = 12.dp.roundToPx()
+            layout(width, height) {
+                val pointer = preview.pointer
+                val y = ((row + .5f) * height / Patch.CHANNELS + pointer.y).toInt()
+                val above = y - gap - label.height
+                label.place(
+                    (pointer.x.toInt() - label.width / 2).coerceIn(0, width - label.width),
+                    (if (above >= 0) above else y + gap).coerceIn(0, height - label.height)
+                )
+            }
+        }.background(palette.panel, shape).border(1.dp, palette.selection, shape)
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun LfoShortcut(active: Boolean, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val palette = LocalSequencerPalette.current
+    val description = stringResource(R.string.preset_lfos)
+    val fill = if (selected) palette.voiceSelected else palette.toolbar(1)
+    TextButton(
+        text = description,
+        selected = selected,
+        modifier = modifier.semantics { contentDescription = description },
+        enabledBackground = fill,
+        faceModifier = if (selected) {
+            Modifier.border(1.dp, palette.selection, MaterialTheme.shapes.small)
+        } else {
+            Modifier
+        },
+        onClick = onClick,
+        content = {
+            Spacer(
+                Modifier.fillMaxSize().padding(9.dp).drawWithCache {
+                    val w = size.width
+                    val y = size.height / 2f
+                    val wave = Path().apply {
+                        moveTo(0f, y)
+                        cubicTo(w * .16f, 0f, w * .34f, 0f, w * .5f, y)
+                        cubicTo(w * .66f, 2 * y, w * .84f, 2 * y, w, y)
+                    }
+                    val stroke = Stroke(2.dp.toPx())
+                    val ink = when {
+                        active -> palette.buttonInk(fill, palette.accent)
+                        palette.lightMode -> palette.buttonInk(fill, palette.label).copy(alpha = .6f)
+                        else -> Color.White.copy(alpha = .6f)
+                    }
+                    onDrawBehind { drawPath(wave, ink, style = stroke) }
+                }
+            )
+        }
+    )
+}
+
+@Composable
+private fun FollowGlyph(active: Boolean) {
+    val palette = LocalSequencerPalette.current
+    Spacer(
+        Modifier.fillMaxSize().padding(horizontal = 6.dp).drawWithCache {
+            val unit = minOf(size.width / 32f, size.height / 24f)
+            val x = size.width / 2f
+            val y = size.height / 2f
+            val fill = if (active) palette.voiceSelected else palette.toolbar(3)
+            val ink = palette.buttonInk(fill, if (active) palette.selection else palette.voiceLabel)
+            val trace = palette.buttonInk(fill, if (active) palette.accent else palette.edge)
+            val gate = Path().apply {
+                moveTo(x - 6 * unit, y - 10 * unit)
+                lineTo(x + 6 * unit, y)
+                lineTo(x - 6 * unit, y + 10 * unit)
+                close()
+            }
+            val outline = Stroke(2 * unit)
+            onDrawBehind {
+                drawLine(trace, Offset(x - 16 * unit, y), Offset(x - 6 * unit, y), 2 * unit)
+                drawLine(trace, Offset(x + 6 * unit, y), Offset(x + 16 * unit, y), 2 * unit)
+                if (active) drawPath(gate, ink.copy(alpha = .24f))
+                drawPath(gate, ink, style = outline)
+                drawCircle(ink, 1.5f * unit, Offset(x - 2 * unit, y))
+            }
+        }
+    )
+}
+
+@Composable
+private fun HistoryButton(label: Int, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val palette = LocalSequencerPalette.current
+    val redo = label == R.string.menu_redo
+    Box(
+        modifier.height(36.dp).clickable(
+            enabled = enabled,
+            role = Role.Button,
+            onClick = dropUnlessResumed(block = onClick)
+        ),
+        contentAlignment = if (redo) Alignment.Center else Alignment.CenterStart
+    ) {
+        Text(
+            stringResource(label),
+            modifier = if (redo) Modifier else Modifier.padding(start = 10.dp),
+            color = if (enabled) palette.selection else palette.voiceLabel.copy(alpha = .55f),
+            fontFamily = sequencerFont,
+            fontSize = 13.sp,
+            maxLines = 1
+        )
     }
 }
 
 @Composable
-private fun ToolbarActionIcon(
-    icon: ImageVector,
-    description: Int,
-    size: Dp,
-    modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null,
-    onClick: () -> Unit = {}
+private fun SequencerMenu(
+    editing: Boolean,
+    history: EditAvailability?,
+    onRestore: (Boolean) -> Unit,
+    doubleTapTogglesFocus: Boolean,
+    onVoiceSettings: (() -> Unit)?,
+    onEdit: () -> Unit,
+    onTheme: (ThemeChoice) -> Unit,
+    onSettings: () -> Unit,
+    onExport: () -> Unit,
+    onReset: () -> Unit,
+    onDebug: (() -> Unit)?,
+    onRandomize: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = modifier.clip(MaterialTheme.shapes.medium)
-            .combinedClickable(
-                role = Role.Button,
-                onLongClick = onLongClick,
-                onClick = dropUnlessResumed(block = onClick)
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = stringResource(description),
-            tint = colors.onSurface,
-            modifier = Modifier.size(size)
-        )
+    val palette = LocalSequencerPalette.current
+    var open by remember { mutableStateOf(false) }
+    var themes by remember { mutableStateOf(false) }
+    Box(modifier) {
+        val configuration = LocalViewConfiguration.current
+        CompositionLocalProvider(
+            LocalViewConfiguration provides remember(configuration) {
+                object : ViewConfiguration by configuration {
+                    override val longPressTimeoutMillis = 250L
+                }
+            }
+        ) {
+            IconButton(
+                icon = Icons.Filled.Menu,
+                description = R.string.sequencer_menu,
+                selected = open,
+                unselectedTint = palette.buttonInk(palette.toolbar(2), palette.label),
+                selectedBackground = palette.selection,
+                selectedTint = palette.body,
+                modifier = Modifier.fillMaxSize(),
+                unselectedBackground = palette.toolbar(2),
+                onDoubleClick = if (doubleTapTogglesFocus) onEdit else null,
+                onLongClick = onVoiceSettings,
+                onClick = {
+                    themes = false
+                    open = true
+                }
+            )
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.width(if (themes) 320.dp else 180.dp),
+            shape = RoundedCornerShape(6.dp),
+            border = BorderStroke(1.dp, palette.voiceOutline),
+            containerColor = palette.panel
+        ) {
+            @Composable
+            fun Choice(label: Int, theme: ThemeChoice) {
+                val option = theme.palette(palette.lightMode)
+                val active = option === palette
+                Row(
+                    Modifier.fillMaxWidth().background(option.voice)
+                        .semantics { selected = active }
+                        .clickable(role = Role.RadioButton) {
+                            open = false
+                            if (!active) onTheme(theme)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Spacer(Modifier.size(10.dp).background(option.selection, CircleShape))
+                    Text(
+                        stringResource(label),
+                        modifier = Modifier.weight(1f),
+                        color = option.label,
+                        fontFamily = sequencerFont,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    if (active) {
+                        Icon(Icons.Filled.Check, null, Modifier.size(16.dp), tint = option.selection)
+                    }
+                }
+            }
+
+            @Composable
+            fun Shortcut(label: Int, alternate: Boolean, action: () -> Unit, hold: (() -> Unit)? = null) {
+                val submenu = label == R.string.menu_themes
+                Row(
+                    Modifier.width(180.dp)
+                        .background(if (alternate) palette.panel else palette.voice)
+                        .combinedClickable(
+                            role = Role.Button,
+                            onClick = dropUnlessResumed {
+                                if (!submenu) open = false
+                                action()
+                            },
+                            onLongClick = hold?.let { callback ->
+                                {
+                                    open = false
+                                    callback()
+                                }
+                            }
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        stringResource(label),
+                        modifier = Modifier.weight(1f),
+                        color = when {
+                            label != R.string.menu_reset -> palette.label
+                            palette.lightMode -> Color(0xFF871D22)
+                            else -> Color(0xFFFFAB91)
+                        },
+                        fontFamily = sequencerFont,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp
+                    )
+                    val icon = when (label) {
+                        R.string.menu_settings -> Icons.Filled.SettingsIcon
+                        R.string.menu_themes -> null
+                        R.string.export_wave_file -> AppIcons.fileDownload
+                        R.string.menu_randomize -> AppIcons.casino
+                        R.string.menu_reset -> AppIcons.eraser
+                        else -> AppIcons.pencilTip
+                    }
+                    val iconSize = Modifier.size(18.dp)
+                    if (icon != null) {
+                        Icon(icon, null, iconSize, tint = palette.selection)
+                    } else {
+                        Spacer(
+                            iconSize.padding(2.dp).drawBehind {
+                                val stroke = 1.5.dp.toPx()
+                                drawCircle(palette.selection, (size.minDimension - stroke) / 2f, style = Stroke(stroke))
+                                drawArc(palette.selection, 90f, 180f, true)
+                            }
+                        )
+                    }
+                }
+            }
+            Shortcut(if (editing) R.string.description_exit_focus else R.string.description_focus, true, onEdit)
+            val undoLabel = when (history?.kind) {
+                EditKind.CONTROL -> R.string.undo_control
+                EditKind.STEP -> R.string.undo_step
+                EditKind.NOTE -> R.string.undo_note
+                EditKind.RECORDING -> R.string.undo_recording
+                EditKind.RESET -> R.string.undo_reset
+                EditKind.RANDOMIZE -> R.string.undo_randomize
+                null -> R.string.menu_undo
+            }
+            Row(Modifier.width(180.dp).background(palette.voice), verticalAlignment = Alignment.CenterVertically) {
+                fun restore(redo: Boolean) {
+                    open = false
+                    onRestore(redo)
+                }
+                HistoryButton(undoLabel, history?.redo == false, { restore(false) }, Modifier.weight(1f))
+                Spacer(Modifier.width(1.dp).height(18.dp).background(palette.voiceOutline))
+                HistoryButton(R.string.menu_redo, history?.redo == true, { restore(true) }, Modifier.width(48.dp))
+            }
+            Shortcut(R.string.menu_settings, false, onSettings)
+            Row {
+                Column {
+                    Shortcut(R.string.menu_themes, true, { themes = !themes })
+                    Shortcut(R.string.export_wave_file, false, onExport)
+                    Shortcut(R.string.menu_randomize, true, onRandomize)
+                    Shortcut(R.string.menu_reset, false, onReset, onDebug)
+                }
+                if (themes) {
+                    Column(Modifier.weight(1f)) {
+                        Choice(R.string.theme_flint, ThemeChoice.FLINT)
+                        if (palette.lightMode) {
+                            Choice(R.string.theme_caldera, ThemeChoice.CALDERA)
+                            Choice(R.string.theme_regatta, ThemeChoice.REGATTA)
+                        } else {
+                            Choice(R.string.theme_high_noon, ThemeChoice.HIGH_NOON)
+                        }
+                        Choice(R.string.theme_oracle, ThemeChoice.ORACLE)
+                        Choice(R.string.theme_hilltop, ThemeChoice.HILLTOP)
+                        Choice(R.string.theme_shore, ThemeChoice.SHORE)
+                        Choice(R.string.theme_afterglow, ThemeChoice.AFTERGLOW)
+                        Choice(R.string.theme_meteor, ThemeChoice.METEOR)
+                        Choice(R.string.theme_starlight, ThemeChoice.STARLIGHT)
+                        if (palette.lightMode) Choice(R.string.theme_high_noon, ThemeChoice.HIGH_NOON)
+                        Choice(R.string.theme_copper_cove, ThemeChoice.COPPER_COVE)
+                    }
+                }
+            }
+        }
     }
 }

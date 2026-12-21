@@ -77,9 +77,13 @@ internal fun RandomAccessFile.readPcmLayout(streamingSizes: Boolean = false, liv
 
 internal fun File.finalizeWaveHeader(): PcmLayout = RandomAccessFile(this, "rw").use { wave ->
     val layout = wave.readPcmLayout(streamingSizes = true)
-    wave.seek(4)
-    wave.writeInt(Integer.reverseBytes((wave.length() - 8).toInt()))
-    wave.seek(layout.dataOffset - 4)
-    wave.writeInt(Integer.reverseBytes(layout.dataBytes.toInt()))
+    wave.writeWaveSizes(layout)
     layout
+}
+
+internal fun RandomAccessFile.writeWaveSizes(layout: PcmLayout) {
+    seek(4)
+    writeInt(Integer.reverseBytes((length() - 8).toInt()))
+    seek(layout.dataOffset - 4)
+    writeInt(Integer.reverseBytes(layout.dataBytes.toInt()))
 }

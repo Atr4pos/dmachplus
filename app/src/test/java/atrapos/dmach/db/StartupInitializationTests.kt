@@ -9,12 +9,19 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import atrapos.dmach.BuildConfig
 import atrapos.dmach.data.Channel
 import atrapos.dmach.data.Performance
+import atrapos.dmach.data.Tempo
+import atrapos.dmach.data.defaultPatch
+import atrapos.dmach.db.PatchRepository.Companion.toEntity
 import atrapos.dmach.db.PatchRepository.Companion.toPatch
 import atrapos.dmach.patch.PatchFiles
+import atrapos.dmach.patch.PresetDocument
 import com.google.common.truth.Truth.assertThat
 import java.security.MessageDigest
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,6 +30,118 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [Build.VERSION_CODES.P])
 class StartupInitializationTests {
+    @Test
+    fun missingSelectionReusesExistingInitAndReleasesFirstLoadAndDraft(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "missing-selection.db"
+        var db = DbModule.createPatchDatabase(context, name)
+        try {
+            val dao = db.patchDao()
+            val init = checkNotNull(dao.getActivePatch())
+            val other = checkNotNull(dao.findPatch("Plucks 1", PatchBank.FACTORY))
+            val count = dao.count()
+            dao.internalResetActive()
+            db.close()
+            db = withTimeout(10000) { DbModule.createPatchDatabase(context, name) }
+            val opened = db.patchDao()
+            assertThat(opened.getActivePatch()).isEqualTo(init)
+            assertThat(opened.findPatch(other.title, other.bank)).isEqualTo(other)
+            assertThat(opened.count()).isEqualTo(count)
+            val repository = PatchRepository(opened)
+            withTimeout(5000) {
+                val draft = async { repository.unsavedPatch() }
+                assertThat(repository.activePatchWithSource().first().first).isEqualTo(init.toPatch())
+                assertThat(draft.await()).isEqualTo(init.toPatch())
+            }
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun missingSelectionAndInitWaitForAnExistingPresetAndKeepTheChoice(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "missing-init.db"
+        var db = DbModule.createPatchDatabase(context, name)
+        try {
+            val dao = db.patchDao()
+            val original = checkNotNull(dao.getActivePatch())
+            val chosen = original.copy(id = null, title = "Plucks 1", tempo = 137, active = false)
+            dao.internalInsertPatch(chosen)
+            val stored = checkNotNull(dao.findPatch(chosen.title, chosen.bank))
+            val count = dao.count()
+            dao.deletePatch("init", PatchBank.USER)
+            db.close()
+            val recovery = PresetRecovery()
+            db = withTimeout(10000) {
+                val opening = async { DbModule.createPatchDatabase(context, name, recovery) }
+                val prompt = recovery.request.filterNotNull().first()
+                assertThat(prompt.presets.any { it.title == "init" && it.bank == PatchBank.USER }).isFalse()
+                val selected = prompt.presets.single { it.title == chosen.title && it.bank == chosen.bank }
+                assertThat(opening.isCompleted).isFalse()
+                prompt.selection.complete(selected)
+                opening.await()
+            }
+            assertThat(recovery.request.value).isNull()
+            assertThat(db.patchDao().getActivePatch()).isEqualTo(stored.copy(active = true))
+            assertThat(db.patchDao().count()).isEqualTo(count)
+            assertThat(db.patchDao().findPatch("init", PatchBank.USER)?.active).isFalse()
+            db.patchDao().deletePatch("init", PatchBank.USER)
+            db.close()
+            db = withTimeout(10000) { DbModule.createPatchDatabase(context, name) }
+            assertThat(db.patchDao().getActivePatch()).isEqualTo(stored.copy(active = true))
+            assertThat(db.patchDao().findPatch("init", PatchBank.USER)?.active).isFalse()
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun saveAndObserveDecodeCounts(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, PatchDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val dao = db.patchDao()
+            dao.insertPatch(defaultPatch().toEntity("Original"))
+            var decodes = 0
+            val repository = PatchRepository(decode = {
+                decodes++
+                toPatch()
+            }) { dao }
+            repository.activePatchWithSource().first()
+            decodes = 0
+            assertThat(repository.insertPatch("Copy")).isTrue()
+            repository.updatePatch { it.copy(tempo = Tempo(137)) }
+            assertThat(repository.activePatchWithSource().first().first.tempo).isEqualTo(Tempo(137))
+            val insert = decodes
+            decodes = 0
+            assertThat(repository.replacePatch("Copy", PatchBank.USER)).isGreaterThan(0L)
+            repository.activePatchWithSource().first()
+            val overwrite = decodes
+            decodes = 0
+            assertThat(repository.insertPatch("Copy")).isFalse()
+            repository.activePatchWithSource().first()
+            val failure = decodes
+            decodes = 0
+            val saved = checkNotNull(dao.getActivePatch())
+            dao.internalReplacePatch(saved.copy(tempo = 139))
+            assertThat(repository.activePatchWithSource().first().first.tempo).isEqualTo(Tempo(139))
+            val changed = decodes
+            assertThat(listOf(insert, overwrite, failure, changed)).containsExactly(1, 1, 0, 1).inOrder()
+            decodes = 0
+            val later = checkNotNull(dao.getActivePatch()).copy(savedOrder = saved.savedOrder + 1)
+            dao.internalReplacePatch(later)
+            repository.activePatchWithSource().first()
+            dao.internalReplacePatch(later.copy(id = null))
+            repository.activePatchWithSource().first()
+            assertThat(decodes).isEqualTo(2)
+        } finally {
+            db.close()
+        }
+    }
+
     @Test
     fun factoryRefreshIsIsolatedByDatabase(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -74,10 +193,67 @@ class StartupInitializationTests {
             assertThat(patch).isEqualTo(seed.toPatch())
             val files = PatchFiles(context)
             val snapshot = files.snapshot(patch)
-            val imported = files.read(Uri.fromFile(snapshot))
+            val imported = (files.readDocument(Uri.fromFile(snapshot)) as PresetDocument.Complete).patch
             assertThat(imported).isEqualTo(patch.copy(bank = PatchBank.USER))
             val routes = imported.performance.lfos.filter { it.enabled }.map { it.routes.single() }
             assertThat(routes.map { it.channel to it.parameter }).containsExactly(6 to 21, 7 to 37).inOrder()
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun plucksUpgradeKeepsLocalSoundAndSelectionAcrossBassFormatChange(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "factory-plucks.db"
+        context.deleteDatabase(name)
+        var db = DbModule.createPatchDatabase(context, name)
+        try {
+            val dao = db.patchDao()
+            val init = checkNotNull(dao.findPatch("init", PatchBank.USER))
+            val old = init.performance.replace("\"revision\":4", "\"revision\":3")
+            assertThat(old).isNotEqualTo(init.performance)
+            dao.internalReplacePatch(init.copy(performance = old))
+            val edited = checkNotNull(dao.findPatch("Plucks 1", PatchBank.FACTORY)).copy(tempo = 111)
+            dao.internalReplacePatch(edited)
+            dao.selectPatch(edited.title, PatchBank.FACTORY)
+            db.close()
+            context.getSharedPreferences("factory_presets", Context.MODE_PRIVATE).edit()
+                .putString("source_version_$name", "b47a42c1288443709a5ffe3fb68705ed12a9e544c5506e5c4db2994a5258c07a")
+                .commit()
+            db = DbModule.createPatchDatabase(context, name)
+            assertThat(db.patchDao().getActivePatch()).isEqualTo(edited.copy(active = true))
+            assertThat(db.patchDao().findPatch("init", PatchBank.USER)?.performance).isEqualTo(init.performance)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
+    fun upgradeFrom30139AddsOnlyMissingSoundsAndKeepsSelection(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "factory-30139.db"
+        context.deleteDatabase(name)
+        var db = DbModule.createPatchDatabase(context, name)
+        try {
+            val dao = db.patchDao()
+            val init = checkNotNull(dao.findPatch("init", PatchBank.USER))
+            val old = init.performance.replace(",\"independentBands\":true", "")
+            assertThat(old).isNotEqualTo(init.performance)
+            dao.internalReplacePatch(init.copy(performance = old))
+            val saved = checkNotNull(dao.findPatch("Plucks 5", PatchBank.FACTORY)).copy(tempo = 111)
+            dao.internalReplacePatch(saved)
+            dao.selectPatch(saved.title, PatchBank.FACTORY)
+            dao.deletePatch("Plucks 2", PatchBank.FACTORY)
+            db.close()
+            context.getSharedPreferences("factory_presets", Context.MODE_PRIVATE).edit()
+                .putString("source_version_$name", "d13b174ebef87a8f7ad017051880fa6cec1a9c6d3eab57c389b19474e0e93df3")
+                .commit()
+            db = DbModule.createPatchDatabase(context, name)
+            assertThat(db.patchDao().getActivePatch()).isEqualTo(saved.copy(active = true))
+            assertThat(db.patchDao().hasPatch("Plucks 2", PatchBank.FACTORY)).isTrue()
         } finally {
             db.close()
             context.deleteDatabase(name)

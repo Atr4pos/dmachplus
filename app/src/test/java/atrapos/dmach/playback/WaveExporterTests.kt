@@ -127,11 +127,23 @@ class WaveExporterTests {
     @Test
     fun isolatedRendersSendFreshCompleteControlsWithoutTouchingLivePd(): Unit = runBlocking {
         whenever(context.filesDir).thenReturn(folder.newFolder())
-        val patch = defaultPatch()
+        val initial = defaultPatch()
+        val tracks = initial.performance.tracks.mapIndexed { voice, track ->
+            track.copy(randomArmed = voice == 1 || voice == 7, ratchetArmed = voice == 4)
+        }
+        val patch = initial.copy(performance = initial.performance.copy(tracks = tracks))
         val batches = mutableListOf<List<String>>()
+        val randomMasks = mutableListOf<Float>()
         val player = object : Kortholt.Player by kortholt, IsolatedWavePlayer, PresetSink {
             override fun commitPreset(names: Array<String>, sizes: IntArray, values: FloatArray, edit: Boolean) {
                 batches.add(names.toList())
+                var offset = 0
+                names.forEachIndexed { index, name ->
+                    if (name == "dmach-performance" && sizes[index] == 2 && values[offset] == 47f) {
+                        randomMasks.add(values[offset + 1])
+                    }
+                    offset += kotlin.math.abs(sizes[index])
+                }
             }
 
             override suspend fun renderIsolated(
@@ -163,6 +175,7 @@ class WaveExporterTests {
             assertThat(result?.file?.length()).isEqualTo(44L + 192000 * 6)
         }
         assertThat(batches).hasSize(2)
+        assertThat(randomMasks).containsExactly(130f, 130f)
         assertThat(batches[0]).isEqualTo(batches[1])
         assertThat(
             batches[0]

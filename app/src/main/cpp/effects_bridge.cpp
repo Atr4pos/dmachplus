@@ -219,7 +219,11 @@ t_int* perform(t_int* w) {
         if (!runDelay && !runReverb && e->delayActivity.settled() && e->reverbActivity.settled()) {
             std::fill_n(ol + offset, n, 0.f);
             std::fill_n(oright + offset, n, 0.f);
-            for (int i = 0; i < n; ++i) e->advanceReturnGains();
+            for (int i = 0; i < n; ++i) {
+                const float delay = e->delayGain, reverb = e->reverbGain;
+                e->advanceReturnGains();
+                if (delay == e->delayGain && reverb == e->reverbGain) break;
+            }
             continue;
         }
         float dOutL[64], dOutR[64], rOutL[64], rOutR[64];

@@ -22,9 +22,11 @@ class RandomizerTests {
     }
 
     @Test
-    fun lengthAwareSequencePreservesSeededMasksAndFollowingDraw() {
-        val generated = List(Patch.GROUPS * Patch.STEPS) { it % 8 }.toPersistentList()
-        for (steps in listOf(16, 17)) {
+    fun activeStepsUseSeededMasksAndPreserveHiddenCellsAndFollowingDraw() {
+        val generated = List(Patch.GROUPS * Patch.STEPS) { if (it < 2 * Patch.STEPS) it % 8 else it % 4 }
+            .toPersistentList()
+        val previous = generated.map { it xor 3 }.toPersistentList()
+        for (steps in listOf(1, 16, 17, 63, 64)) {
             val draws = Random(44)
             val reference = Random(44)
             val generator = object : Randomizer {
@@ -33,18 +35,22 @@ class RandomizerTests {
                 override fun nextInt() = draws.nextInt()
             }
             val expected = generated.mapIndexed { index, value ->
-                if (steps <= Patch.PAGE_STEPS || index % Patch.STEPS >= steps) {
-                    value
-                } else {
-                    Patch.MASKS.fold(0) { result, mask ->
+                when {
+                    index % Patch.STEPS >= steps -> previous[index]
+                    steps <= Patch.PAGE_STEPS -> value
+                    else -> Patch.MASKS.fold(0) { result, mask ->
                         if (value and mask != 0 && reference.nextFloat() < sqrt(16f / steps)) result or mask else result
                     }
                 }
             }
-            val actual = generator.nextSequence(steps)
+            val actual = generator.nextSequence(steps, previous)
             assertThat(actual).isEqualTo(expected)
             assertThat(draws.nextInt()).isEqualTo(reference.nextInt())
-            if (steps == Patch.PAGE_STEPS) assertThat(actual).isSameInstanceAs(generated)
+
+            val production = Randomizer.DEFAULT.nextSequence(steps, previous)
+            for (index in previous.indices) {
+                if (index % Patch.STEPS >= steps) assertThat(production[index]).isEqualTo(previous[index])
+            }
         }
     }
 

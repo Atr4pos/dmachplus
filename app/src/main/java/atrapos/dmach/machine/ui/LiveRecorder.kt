@@ -7,11 +7,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,8 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import atrapos.dmach.core.CoreDialog
-import atrapos.dmach.core.LightButton
 import atrapos.dmach.playback.LiveTakeStatus
 import atrapos.dmach.playback.PcmLayout
 import atrapos.dmach.playback.readPcmLayout
@@ -163,16 +161,34 @@ internal class LiveRecorder @Inject constructor(
         error = "Could not start the LIVE recording."
     }
 
+    var retryStop by mutableStateOf(false)
+        private set
+
+    private fun requestStop(): Boolean = try {
+        player.sendBang("dmach-live-record-stop")
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+
     fun stop() {
+        if (retryStop) {
+            if (!closed.isCompleted) requestStop()
+            return
+        }
         if (!recording) return
         recording = false
         busy = true
         val file = requireNotNull(take)
         val completion = closed
         val closedBeforeStop = completion.isCompleted
-        player.sendBang("dmach-live-record-stop")
         viewModelScope.launch {
+            // One waiter owns finalization, even when a rejected request races CLOSE_WRITE.
             val finished = withTimeoutOrNull(5000) {
+                for (attempt in 1..3) {
+                    if (completion.isCompleted || requestStop()) break
+                    if (attempt < 3) withTimeoutOrNull(250) { completion.await() }
+                }
                 completion.await()
                 true
             } ?: false
@@ -185,8 +201,10 @@ internal class LiveRecorder @Inject constructor(
                     return@launch
                 }
                 error = "Still waiting for the recording to close."
+                retryStop = true
                 busy = false
                 completion.await()
+                retryStop = false
                 if (closed !== completion || take != file) return@launch
                 busy = true
             }
@@ -269,7 +287,7 @@ internal class LiveRecorder @Inject constructor(
     }
 
     fun discard() {
-        if (busy || recording) return
+        if (busy || recording || retryStop) return
         closed.cancel()
         observer?.stopWatching()
         observer = null
@@ -287,14 +305,17 @@ internal class LiveRecorder @Inject constructor(
     }
 
     override fun onCleared() {
-        if (recording) player.sendBang("dmach-live-record-stop")
-        observer?.stopWatching()
+        try {
+            if (observer != null && !closed.isCompleted) requestStop()
+        } finally {
+            observer?.stopWatching()
+            observer = null
+        }
     }
 }
 
 @Composable
-internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Modifier, compact: Boolean = false) {
-    val idle = Color(0xff785455)
+internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Modifier) {
     val face = if (recorder.recording) {
         var bright by remember { mutableStateOf(true) }
         LaunchedEffect(Unit) {
@@ -305,10 +326,10 @@ internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Mo
         }
         if (bright) Color.Red else Color(0xff990000)
     } else {
-        idle
+        lerp(MaterialTheme.colorScheme.surfaceVariant, Color(0xFFD54C43), .35f)
     }
     Box(
-        modifier.clip(RoundedCornerShape(28))
+        modifier.clip(MaterialTheme.shapes.small)
             .background(face)
             .semantics {
                 contentDescription = "LIVE full mix recorder"
@@ -333,7 +354,7 @@ internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Mo
                 if (recorder.recording) recorder.stop() else recorder.start()
             },
         contentAlignment = Alignment.Center
-    ) { Text("Rec", color = Color.White, fontSize = if (compact) 9.sp else 14.sp, maxLines = 1) }
+    ) { Text("Rec", color = Color.White, fontSize = 12.sp, maxLines = 1) }
 }
 
 @Composable
@@ -341,32 +362,40 @@ internal fun LiveRecordingDialog(recorder: LiveRecorder) {
     val picker = rememberLauncherForActivityResult(CreateDocument("audio/wav"), recorder::save)
     val take = recorder.take ?: return
     if (recorder.recording) return
-    CoreDialog(onDismiss = {}) {
-        Column(Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(16.dp)) {
-            Text(if (recorder.partial) "Recording interrupted" else "Save LIVE recording")
-            recorder.interruption?.let { Text(it) }
-            Text(
-                recorder.error ?: when {
-                    recorder.busy -> "Processing…"
-                    recorder.saveFailed -> "Save failed. Choose a destination to try again."
-                    recorder.partial && recorder.seconds == 0L -> "Recovered less than a second of audio."
-                    recorder.partial -> "Recovered ${recorder.seconds / 60}m ${recorder.seconds % 60}s of audio."
-                    else -> "${recorder.seconds / 60}m ${recorder.seconds % 60}s"
+    MenuDialog(
+        title = when {
+            recorder.retryStop -> "Waiting for LIVE recording"
+            recorder.partial -> "Recording interrupted"
+            else -> "Save LIVE recording"
+        },
+        onDismiss = {},
+        compact = true,
+        dismissible = false
+    ) {
+        recorder.interruption?.let { Text(it) }
+        Text(
+            recorder.error ?: when {
+                recorder.busy -> "Processing…"
+                recorder.saveFailed -> "Save failed. Choose a destination to try again."
+                recorder.partial && recorder.seconds == 0L -> "Recovered less than a second of audio."
+                recorder.partial -> "Recovered ${recorder.seconds / 60}m ${recorder.seconds % 60}s of audio."
+                else -> "${recorder.seconds / 60}m ${recorder.seconds % 60}s"
+            }
+        )
+        if (recorder.retryStop) {
+            MenuAction("Retry Stop", recorder::stop, Modifier.fillMaxWidth(), selected = true)
+        } else if (!recorder.busy) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (recorder.error == null) {
+                    MenuAction(if (recorder.partial) "Save partial recording…" else "Save as…", {
+                        try {
+                            picker.launch(take.name)
+                        } catch (_: RuntimeException) {
+                            recorder.pickerFailed()
+                        }
+                    }, Modifier.weight(1f), selected = true)
                 }
-            )
-            if (!recorder.busy) {
-                Row {
-                    if (recorder.error == null) {
-                        LightButton(if (recorder.partial) "Save partial recording…" else "Save as…", {
-                            try {
-                                picker.launch(take.name)
-                            } catch (_: RuntimeException) {
-                                recorder.pickerFailed()
-                            }
-                        })
-                    }
-                    LightButton("Discard", recorder::discard)
-                }
+                MenuAction("Discard", recorder::discard, Modifier.weight(1f))
             }
         }
     }

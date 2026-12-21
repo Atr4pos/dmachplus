@@ -1,62 +1,48 @@
 package atrapos.dmach.machine.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import atrapos.dmach.core.LightSmallText
-import atrapos.dmach.theme.AppTheme
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
-fun ConfigCheckbox(
-    text: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val surface = MaterialTheme.colorScheme.onSurface
-    val onPrimary = MaterialTheme.colorScheme.surfaceContainerHigh
-    val shapeMedium = MaterialTheme.shapes.medium
-    val paddingLarge = AppTheme.dimens.paddingLarge
-    val paddingSmall = AppTheme.dimens.paddingSmall
-    val configHeightSmall = AppTheme.dimens.configHeightSmall
-
+internal fun ConfigCheckbox(text: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val palette = LocalSequencerPalette.current
     Row(
-        modifier = modifier
-            .background(
-                color = onPrimary,
-                shape = shapeMedium
-            )
-            .fillMaxWidth()
-            .height(configHeightSmall)
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(6.dp))
+            .background(palette.panel)
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
-            .padding(
-                start = paddingLarge,
-                top = paddingSmall,
-                end = paddingSmall,
-                bottom = paddingSmall
-            ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        LightSmallText(text = text)
+        Text(
+            text,
+            Modifier.weight(1f).padding(end = 8.dp),
+            color = palette.label,
+            fontFamily = sequencerFont,
+            fontSize = 14.sp,
+            lineHeight = 18.sp
+        )
         Checkbox(
             checked = checked,
             onCheckedChange = null,
             colors = CheckboxDefaults.colors(
-                checkedColor = MaterialTheme.colorScheme.secondary,
-                uncheckedColor = surface,
-                checkmarkColor = onPrimary
+                checkedColor = palette.accent,
+                uncheckedColor = palette.voiceLabel,
+                checkmarkColor = palette.body
             )
         )
     }

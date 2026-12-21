@@ -1,5 +1,7 @@
 package atrapos.dmach.machine.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -213,7 +214,7 @@ internal fun LiveVoicePads(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     PadParameterMenu(
-                        name = x.name,
+                        selectedId = axisX,
                         axisPrefix = if (axisX == defaults.x) "X: " else "",
                         prompt = selectParam,
                         axisLabel = stringResource(R.string.live_select_x_param),
@@ -222,7 +223,7 @@ internal fun LiveVoicePads(
                         modifier = Modifier.weight(1f)
                     )
                     PadParameterMenu(
-                        name = y?.name,
+                        selectedId = axisY,
                         axisPrefix = if (axisY == defaults.y) "Y: " else "",
                         prompt = selectParam,
                         axisLabel = stringResource(R.string.live_select_y_param),
@@ -233,7 +234,7 @@ internal fun LiveVoicePads(
                     )
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val position = y?.let { Position(x.value, it.value) }
             key(channel, pad, axisX, axisY, state.presetKey) {
                 var held by remember { mutableStateOf(false) }
@@ -273,7 +274,7 @@ internal fun LiveVoicePads(
 
 @Composable
 private fun PadParameterMenu(
-    name: PadParameterName?,
+    selectedId: Int?,
     axisPrefix: String,
     prompt: String,
     axisLabel: String,
@@ -283,6 +284,8 @@ private fun PadParameterMenu(
     excluded: Int? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
+    val palette = LocalSequencerPalette.current
+    val name = selectedId?.let { parameters[it]?.name }
     Box(modifier) {
         Box(
             Modifier.fillMaxWidth()
@@ -300,19 +303,26 @@ private fun PadParameterMenu(
                 overflow = TextOverflow.Clip
             )
         }
-        DropdownMenu(expanded, { expanded = false }, Modifier.width(184.dp)) {
-            Text(prompt, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+        DropdownMenu(
+            expanded,
+            { expanded = false },
+            Modifier.width(184.dp),
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, palette.voiceOutline),
+            containerColor = palette.panel
+        ) {
+            Text(
+                prompt,
+                Modifier.fillMaxWidth().background(palette.voice).padding(horizontal = 12.dp, vertical = 6.dp),
+                color = palette.accent,
+                style = MaterialTheme.typography.labelMedium
+            )
             parameters.forEach { (id, parameter) ->
                 if (id != excluded) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(parameter.name.full, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                        },
-                        onClick = {
-                            onSelect(id)
-                            expanded = false
-                        }
-                    )
+                    ParameterChoice(parameter.name.full, id == selectedId) {
+                        onSelect(id)
+                        expanded = false
+                    }
                 }
             }
         }

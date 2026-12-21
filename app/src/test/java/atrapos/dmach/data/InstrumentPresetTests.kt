@@ -14,6 +14,30 @@ import org.junit.Test
 
 class InstrumentPresetTests {
     @Test
+    fun faderEditsLeaveTheOriginalAndOtherSlotsIntact() {
+        val bass = BassSynth()
+        val poly = Synth()
+        val bassStart = bass.values.toList()
+        val polyStart = poly.values.toList()
+        for (request in listOf(-1f, .37f, 2f)) {
+            val bounded = request.coerceIn(0f, 1f)
+            for (id in bassStart.indices) {
+                val expected = bassStart.toMutableList().apply { set(id, bounded) }
+                assertThat(bass.withValue(id, request).values).isEqualTo(expected)
+            }
+            for (id in polyStart.indices) {
+                val value = if (id == SynthControls.FILTER_ROUTING) SynthControls.filterRouting(bounded) else bounded
+                val expected = polyStart.toMutableList().apply { set(id, value) }
+                assertThat(poly.withValue(id, request).values).isEqualTo(expected)
+            }
+        }
+        assertThat(bass.values).isEqualTo(bassStart)
+        assertThat(poly.values).isEqualTo(polyStart)
+        assertThat(bass.withValue(-1, .2f)).isEqualTo(bass)
+        assertThat(poly.withValue(polyStart.size, .2f)).isEqualTo(poly)
+    }
+
+    @Test
     fun mergedInstrumentReusesValidatedControlsAndOmitsThemFromStorage() {
         val preset = InstrumentPreset.capture(defaultPatch(), "Bass", InstrumentPreset.BASS)
             .copy(reverbSend = .2f)
@@ -24,6 +48,47 @@ class InstrumentPresetTests {
         val json = Json.encodeToString(InstrumentPreset.serializer(), merged)
         assertThat(json).doesNotContain("validatedControls")
         assertThat(Json.decodeFromString<InstrumentPreset>(json).validatedControls).isEqualTo(merged.validatedControls)
+    }
+
+    @Test
+    fun repeatedRecallReusesUpgradedControlsAndPreservesTheOriginalInstrumentPayload() {
+        val patch = defaultPatch()
+        val bass = InstrumentPreset.capture(patch, "Bass", InstrumentPreset.BASS)
+        val poly = InstrumentPreset.capture(patch, "Poly", InstrumentPreset.RETRO)
+        val presets = (2..4).map { revision ->
+            val values = patch.performance.bass.withValue(16, .625f).withValue(35, .75f).values
+            bass.copy(bass = InstrumentBass(values, revision))
+        } + listOf(50, 53, 54, 55).map { size ->
+            poly.copy(retro = patch.performance.synth.values.take(size))
+        }
+        for (preset in presets) {
+            val encoded = Json.encodeToString(InstrumentPreset.serializer(), preset)
+            val decoded = Json.decodeFromString<InstrumentPreset>(encoded)
+            val expected = preset.bass?.toBass()?.values ?: SynthControls.withFilterDefaults(checkNotNull(preset.retro))
+            repeat(2) {
+                val recalled = decoded.applyTo(patch).performance
+                val values = if (preset.bass != null) recalled.bass.values else recalled.synth.values
+                assertThat(values).isEqualTo(expected)
+                assertThat(values).isSameInstanceAs(decoded.validatedControls)
+            }
+            assertThat(Json.encodeToString(InstrumentPreset.serializer(), decoded)).isEqualTo(encoded)
+        }
+    }
+
+    @Test
+    fun bassInstrumentRecallKeepsIndependentTuningAndCentersLegacySlots() {
+        val patch = defaultPatch()
+        val tuned = patch.performance.bass.withValue(35, .75f).withValue(36, .25f)
+        val source = patch.copy(performance = patch.performance.copy(bass = tuned))
+        val preset = InstrumentPreset.capture(source, "Tuned", InstrumentPreset.BASS)
+        val encoded = Json.encodeToString(InstrumentPreset.serializer(), preset)
+        assertThat(Json.decodeFromString<InstrumentPreset>(encoded).applyTo(patch).performance.bass).isEqualTo(tuned)
+        val previous = preset.copy(bass = InstrumentBass(tuned.values, 4)).applyTo(source)
+        assertThat(previous.performance.bass.independentBands).isFalse()
+        val resaved = InstrumentPreset.capture(previous, "Legacy", InstrumentPreset.BASS)
+        assertThat(resaved.applyTo(source).performance.bass).isEqualTo(previous.performance.bass)
+        val old = preset.copy(bass = InstrumentBass(tuned.values, 3))
+        assertThat(old.applyTo(source).performance.bass.values.slice(35..36)).containsExactly(.5f, .5f)
     }
 
     @Test

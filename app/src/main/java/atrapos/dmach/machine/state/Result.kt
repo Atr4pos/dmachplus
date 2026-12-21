@@ -43,12 +43,10 @@ data class LoadResult(
     val mutedChannels: PersistentSet<Int>,
     val selectedChannel: Int,
     val selectedSetting: Int,
-    val settingId: Int,
     val settingsSize: Int,
     val hText: String,
     val vText: String,
     val position: Position,
-    val panId: Int,
     val pan: Pan,
     val tempo: Tempo,
     val swing: Swing,
@@ -59,9 +57,7 @@ data class LoadResult(
 ) : Result()
 
 data class ResumeResult(
-    val settingId: Int,
     val position: Position,
-    val panId: Int,
     val pan: Pan,
     val bassGate: Float = .4f
 ) : Result()
@@ -102,7 +98,8 @@ data class ExportFileResult(
 data object DismissResult : Result()
 
 data class ChangeSequenceResult(
-    val sequenceId: Int,
+    // Page pastes have no local grid snapshot. Allocate their generation in reducer order.
+    val sequenceId: Int?,
     val sequence: PersistentList<Int>
 ) : Result()
 
@@ -114,19 +111,16 @@ data class ChannelTapResult(
 data class SelectChannelResult(
     val selectedChannel: Int,
     val selectedSetting: Int,
-    val settingId: Int,
     val settingsSize: Int,
     val hText: String,
     val vText: String,
     val position: Position,
-    val panId: Int,
     val pan: Pan,
     val bassGate: Float = .4f
 ) : Result()
 
 data class SelectSettingResult(
     val selectedSetting: Int,
-    val settingId: Int,
     val hText: String,
     val vText: String,
     val position: Position,
@@ -145,8 +139,7 @@ data class VoiceSettingsResult(
 data object ChangePositionResult : Result()
 
 data class RandomizePanResult(
-    val pans: List<Pan>,
-    val panId: Int
+    val pans: List<Pan>
 ) : Result()
 
 data class ChangePanResult(
@@ -162,6 +155,13 @@ data class ChangeSwingResult(
     val swing: Swing
 ) : Result()
 
+data class DeletePageResult(
+    val sequenceId: Int,
+    val sequence: PersistentList<Int>,
+    val steps: Steps,
+    val performance: atrapos.dmach.data.Performance
+) : Result()
+
 data class ChangeStepsResult(
     val steps: Steps,
     val sequenceId: Int,
@@ -175,13 +175,14 @@ data class ChangePatchResult(
     val voiceSends: List<VoiceSends> = List(atrapos.dmach.data.Patch.CHANNELS) { VoiceSends() },
     val sequenceId: Int,
     val sequence: PersistentList<Int>,
-    val panId: Int,
     val pan: Pan,
-    val settingId: Int,
     val position: Position,
     val bassGate: Float = .4f,
     val performance: atrapos.dmach.data.Performance = atrapos.dmach.data.Performance(),
-    val lfoSource: Long? = null
+    val lfoSource: Long? = null,
+    val steps: Steps? = null,
+    val tempo: Tempo? = null,
+    val swing: Swing? = null
 ) : Result()
 
 data class EffectsResult(
@@ -199,8 +200,9 @@ data class PerformanceResult(
     val performance: atrapos.dmach.data.Performance
 ) : Result()
 
-data class SelectStepResult(
-    val channel: Int,
-    val step: Int,
-    val armedTarget: ArmedStep? = null
+data object DisarmStepResult : Result()
+
+data class ArmStepResult(
+    val armedTarget: ArmedStep?,
+    val clipboardReady: Boolean
 ) : Result()

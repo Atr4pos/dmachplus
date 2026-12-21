@@ -79,7 +79,10 @@ internal suspend fun File.writeNormalWave(destination: File, random: Random = Ra
         require(outputBytes in 1..(0xffffffffL - 36))
         val radius = 48
         fun gcd(a: Int, b: Int): Int = if (b == 0) a else gcd(b, a % b)
-        val phases = outputRate / gcd(rate, outputRate)
+        val divisor = gcd(rate, outputRate)
+        val phases = outputRate / divisor
+        val stride = rate / outputRate
+        val phaseStep = (rate % outputRate) / divisor
         val cutoff = min(1.0, outputRate.toDouble() / rate) * .94
         val context = currentCoroutineContext()
         val kernels = Array(phases) { phase ->
@@ -120,11 +123,10 @@ internal suspend fun File.writeNormalWave(destination: File, random: Random = Ra
             }
         }
         fun resample(sink: StereoFrameSink) {
+            var position = 0L
+            var phase = 0
             for (frame in 0 until outputFrames) {
                 if (frame % 1024 == 0L) context.ensureActive()
-                val numerator = frame * rate
-                val position = numerator / outputRate
-                val phase = ((numerator % outputRate) * phases / outputRate).toInt()
                 val weights = kernels[phase]
                 val first = position - radius + 1
                 if (first < cacheStart || first + weights.size > cacheEnd) refill(first)
@@ -136,6 +138,12 @@ internal suspend fun File.writeNormalWave(destination: File, random: Random = Ra
                     right += decoded[offset++] * weights[tap]
                 }
                 sink.accept(left, right)
+                position += stride
+                phase += phaseStep
+                if (phase >= phases) {
+                    phase -= phases
+                    position++
+                }
             }
         }
 

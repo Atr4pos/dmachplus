@@ -1,202 +1,242 @@
 package atrapos.dmach.machine.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import atrapos.dmach.R
 import atrapos.dmach.core.AppIcons
-import atrapos.dmach.core.LightMediumLabel
 import atrapos.dmach.core.PredictiveBackProgress
-import atrapos.dmach.data.Steps
-import atrapos.dmach.data.Swing
-import atrapos.dmach.data.Tempo
-import atrapos.dmach.data.TempoHold
+import atrapos.dmach.machine.state.DraftAction
 import atrapos.dmach.settings.BooleanSetting
 import atrapos.dmach.settings.Settings
-import atrapos.dmach.theme.AppTheme
 
 @Composable
-fun ConfigDialog(
+internal fun TimingDialog(
     configId: Int,
-    tempo: Tempo,
-    swing: Swing,
-    steps: Steps,
-    settings: Settings,
-    onTempoChange: (Tempo) -> Unit,
-    onSwingChange: (Swing) -> Unit,
-    onStepsChange: (Steps) -> Unit,
-    onSettingsChange: (BooleanSetting, Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    tempo: Int,
+    swing: Int,
+    steps: Int,
+    onAction: (DraftAction, Long?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val surface = MaterialTheme.colorScheme.onSurface
-    val primary = MaterialTheme.colorScheme.surfaceContainer
-    val onPrimary = MaterialTheme.colorScheme.surfaceContainerHigh
-    val shapeMedium = MaterialTheme.shapes.medium
-    val paddingSmall = AppTheme.dimens.paddingSmall
-    val paddingLarge = AppTheme.dimens.paddingLarge
-    val configHeightSmall = AppTheme.dimens.configHeightSmall
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    val navigateBack: () -> Unit = {
-        if (showSettings) showSettings = false else onDismiss()
+    MenuDialog(stringResource(R.string.pattern_timing), onDismiss) {
+        ConfigValue(configId, TimingControl.BPM, tempo, onAction)
+        ConfigValue(configId, TimingControl.SWING, swing, onAction)
+        ConfigValue(configId, TimingControl.STEPS, steps, onAction)
     }
+}
 
-    Dialog(
-        properties = DialogProperties(
-            dismissOnBackPress = !showSettings,
-            usePlatformDefaultWidth = showSettings
-        ),
-        onDismissRequest = onDismiss
-    ) {
+@Composable
+internal fun SettingsDialog(
+    settings: Settings,
+    onChange: (BooleanSetting, Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    MenuDialog(stringResource(R.string.menu_settings), onDismiss) {
+        ConfigCheckbox(stringResource(R.string.light_mode), settings.lightMode) {
+            onChange(BooleanSetting.LIGHT_MODE, it)
+        }
+        SettingsGroup(stringResource(R.string.playback_settings))
+        ConfigCheckbox(stringResource(R.string.four_note_synth), settings.fourNoteSynth) {
+            onChange(BooleanSetting.FOUR_NOTE_SYNTH, it)
+        }
+        ConfigCheckbox(stringResource(R.string.audiofocus), settings.ignoreAudioFocus) {
+            onChange(BooleanSetting.IGNORE_AUDIO_FOCUS, it)
+        }
+        SettingsGroup(stringResource(R.string.reset_scope))
+        ConfigCheckbox(stringResource(R.string.sequencer_setting), settings.sequenceEnabled) {
+            onChange(BooleanSetting.SEQUENCE_ENABLED, it)
+        }
+        ConfigCheckbox(stringResource(R.string.sound_setting), settings.soundEnabled) {
+            onChange(BooleanSetting.SOUND_ENABLED, it)
+        }
+        ConfigCheckbox(stringResource(R.string.pan_setting), settings.panEnabled) {
+            onChange(BooleanSetting.PAN_ENABLED, it)
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(label: String) {
+    Text(
+        label,
+        Modifier.padding(start = 10.dp, top = 3.dp, bottom = 1.dp),
+        color = LocalSequencerPalette.current.accent,
+        fontFamily = sequencerFont,
+        fontSize = 13.sp,
+        lineHeight = 16.sp
+    )
+}
+
+internal fun Modifier.menuFrame(palette: SequencerPalette): Modifier {
+    val shape = RoundedCornerShape(6.dp)
+    return clip(shape).background(palette.body).border(1.dp, palette.voiceOutline, shape)
+}
+
+@Composable
+internal fun MenuDialog(
+    title: String?,
+    onDismiss: () -> Unit,
+    compact: Boolean = false,
+    dismissible: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalSequencerPalette.current
+    val properties = DialogProperties(
+        dismissOnBackPress = dismissible,
+        dismissOnClickOutside = dismissible,
+        usePlatformDefaultWidth = false
+    )
+    Dialog(onDismissRequest = onDismiss, properties = properties) {
         var backProgress by remember { mutableFloatStateOf(0f) }
-        PredictiveBackProgress(
-            onProgress = { backProgress = it },
-            onBack = navigateBack
-        )
-
-        Column(
-            modifier = modifier
-                .scale((1f - backProgress).coerceAtLeast(0.85f))
-                .background(
-                    color = primary,
-                    shape = shapeMedium
-                )
-                .widthIn(min = 320.dp)
-                .width(IntrinsicSize.Max)
-                .verticalScroll(rememberScrollState())
-                .padding(paddingSmall),
-            verticalArrangement = Arrangement.spacedBy(paddingSmall)
-        ) {
-            if (showSettings) {
-                Row(
-                    modifier = Modifier
-                        .background(
-                            color = onPrimary,
-                            shape = shapeMedium
-                        )
-                        .fillMaxWidth()
-                        .height(configHeightSmall)
-                        .clickable(onClick = navigateBack)
-                        .padding(horizontal = paddingLarge),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Icon(
-                        imageVector = AppIcons.chevronLeft,
-                        contentDescription = null,
-                        tint = surface,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    LightMediumLabel(stringResource(R.string.back))
+        PredictiveBackProgress(onProgress = { backProgress = it }, onBack = onDismiss, enabled = dismissible)
+        FocusTheme {
+            Column(
+                Modifier.padding(6.dp).width(if (compact) 340.dp else 460.dp)
+                    .scale((1f - backProgress).coerceAtLeast(.85f)).menuFrame(palette)
+            ) {
+                if (title != null) {
+                    MenuHeading(title, if (compact || !dismissible) null else onDismiss)
                 }
-                ConfigCheckbox(
-                    text = stringResource(R.string.four_note_synth),
-                    checked = settings.fourNoteSynth,
-                    onCheckedChange = { onSettingsChange(BooleanSetting.FOUR_NOTE_SYNTH, it) }
-                )
-                ConfigCheckbox(
-                    text = stringResource(R.string.audiofocus),
-                    checked = settings.ignoreAudioFocus,
-                    onCheckedChange = { checked ->
-                        onSettingsChange(BooleanSetting.IGNORE_AUDIO_FOCUS, checked)
-                    }
-                )
-                ConfigCheckbox(
-                    text = stringResource(R.string.sequencer_setting),
-                    checked = settings.sequenceEnabled,
-                    onCheckedChange = { checked ->
-                        onSettingsChange(BooleanSetting.SEQUENCE_ENABLED, checked)
-                    }
-                )
-                ConfigCheckbox(
-                    text = stringResource(R.string.sound_setting),
-                    checked = settings.soundEnabled,
-                    onCheckedChange = { checked ->
-                        onSettingsChange(BooleanSetting.SOUND_ENABLED, checked)
-                    }
-                )
-                ConfigCheckbox(
-                    text = stringResource(R.string.pan_setting),
-                    checked = settings.panEnabled,
-                    onCheckedChange = { checked ->
-                        onSettingsChange(BooleanSetting.PAN_ENABLED, checked)
-                    }
-                )
-            } else {
-                ConfigValue(
-                    configId = configId,
-                    label = R.string.bpm,
-                    configValue = tempo.value,
-                    minValue = 1,
-                    maxValue = 1000,
-                    holdStep = TempoHold::step,
-                    onValueChange = { value -> onTempoChange(Tempo(value)) }
-                )
-                ConfigValue(
-                    configId = configId,
-                    label = R.string.swing,
-                    configValue = swing.value,
-                    minValue = 0,
-                    maxValue = 50,
-                    onValueChange = { value -> onSwingChange(Swing(value)) }
-                )
-                ConfigValue(
-                    configId = configId,
-                    label = R.string.steps,
-                    configValue = steps.value,
-                    minValue = 8,
-                    maxValue = 64,
-                    onValueChange = { value -> onStepsChange(Steps(value)) }
-                )
-                Row(
-                    modifier = Modifier
-                        .background(
-                            color = onPrimary,
-                            shape = shapeMedium
-                        )
-                        .fillMaxWidth()
-                        .height(configHeightSmall)
-                        .clickable(onClick = { showSettings = true })
-                        .padding(horizontal = paddingLarge),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    Modifier.weight(1f, fill = false).fillMaxWidth().padding(if (compact) 10.dp else 6.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 2.dp)
                 ) {
-                    LightMediumLabel(stringResource(R.string.more_settings))
-                    Icon(
-                        imageVector = AppIcons.chevronRight,
-                        contentDescription = null,
-                        tint = surface,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    content()
+                }
+                if (!compact && dismissible) {
+                    Box(Modifier.fillMaxWidth().background(palette.panel).padding(6.dp)) {
+                        MenuAction(stringResource(R.string.close), onDismiss, Modifier.fillMaxWidth())
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun MenuHeading(title: String, onDismiss: (() -> Unit)? = null) {
+    val palette = LocalSequencerPalette.current
+    Row(
+        Modifier.fillMaxWidth().background(palette.voice).heightIn(min = 40.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (onDismiss != null) {
+            Icon(
+                AppIcons.chevronLeft,
+                stringResource(R.string.back),
+                Modifier.size(40.dp).clickable(role = Role.Button, onClick = onDismiss).padding(11.dp),
+                tint = palette.selection
+            )
+        }
+        Text(
+            title,
+            Modifier.weight(1f).padding(horizontal = if (onDismiss == null) 12.dp else 0.dp),
+            color = palette.selection,
+            fontFamily = sequencerFont,
+            fontSize = 17.sp
+        )
+        if (onDismiss != null) {
+            Icon(
+                Icons.Filled.Close,
+                stringResource(R.string.close),
+                Modifier.size(40.dp).clickable(role = Role.Button, onClick = onDismiss).padding(11.dp),
+                tint = palette.selection
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ParameterChoice(label: String, active: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val palette = LocalSequencerPalette.current
+    Text(
+        label,
+        Modifier.fillMaxWidth()
+            .background(if (active) palette.voiceSelected else palette.panel)
+            .semantics { selected = active }
+            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        color = when {
+            active -> palette.selection
+            enabled -> palette.label
+            else -> palette.voiceLabel.copy(alpha = .55f)
+        },
+        style = MaterialTheme.typography.bodySmall
+    )
+}
+
+@Composable
+internal fun MenuAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    enabled: Boolean = true
+) {
+    TextButton(
+        text = text,
+        selected = selected,
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 38.dp),
+        enabled = enabled,
+        uppercase = false,
+        maxLines = 2,
+        textAlign = TextAlign.Center,
+        textStyle = MaterialTheme.typography.bodyMedium
+    )
+}
+
+@Composable
+internal fun ConfirmChoice(
+    text: String,
+    option1Text: String,
+    option2Text: String,
+    onDismiss: () -> Unit,
+    onOption1: () -> Unit,
+    onOption2: () -> Unit
+) {
+    MenuDialog(null, onDismiss, compact = true) {
+        Text(text, Modifier.padding(6.dp), style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            MenuAction(option1Text, onOption1, Modifier.weight(1f))
+            MenuAction(option2Text, onOption2, Modifier.weight(1f))
         }
     }
 }

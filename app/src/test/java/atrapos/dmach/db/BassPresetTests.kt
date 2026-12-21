@@ -10,7 +10,6 @@ import atrapos.dmach.data.defaultBassChannel
 import atrapos.dmach.data.defaultPatch
 import atrapos.dmach.data.withBassAdEnvelope
 import atrapos.dmach.data.withPan
-import atrapos.dmach.data.withPosition
 import atrapos.dmach.data.withSelectedSetting
 import atrapos.dmach.data.withUpdatedBassPadLayout
 import atrapos.dmach.db.PatchRepository.Companion.toEntity
