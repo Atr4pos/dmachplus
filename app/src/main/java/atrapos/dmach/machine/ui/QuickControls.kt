@@ -389,7 +389,7 @@ private fun FineArrow(up: Boolean, name: String, onClick: () -> Unit) {
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(if (up) "â€º" else "â€¹", color = palette.accent, fontSize = 22.sp)
+        Text(if (up) "\u203A" else "\u2039", color = palette.accent, fontSize = 22.sp)
     }
 }
 
@@ -563,7 +563,7 @@ internal fun NumberEntry(
     onValue: (Float) -> Unit
 ) {
     fun format(number: Double): String = when {
-        !number.isFinite() -> "âˆ’âˆž"
+        !number.isFinite() -> "\u2212\u221E"
         scale.increment == 1.0 -> number.roundToInt().toString()
         else -> ((number * 100).roundToInt() / 100.0).toString()
     }
@@ -582,12 +582,12 @@ internal fun NumberEntry(
                 onValueChange = { field = it },
                 singleLine = true,
                 modifier = Modifier.weight(1f).focusRequester(requester),
-                label = { Text("${format(min)} â€¦ ${format(max)}${scale.unit}") },
+                label = { Text("${format(min)} \u2026 ${format(max)}${scale.unit}") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
             LaunchedEffect(requester) { requester.requestFocus() }
             if (min < 0) {
-                MenuAction("Â±", {
+                MenuAction("\u00B1", {
                     val signed = if (text.startsWith("-")) text.drop(1) else "-" + text
                     field = TextFieldValue(signed, TextRange(signed.length))
                 }, Modifier.padding(start = 6.dp).width(40.dp))

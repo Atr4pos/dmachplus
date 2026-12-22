@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 288 288">
+  <title>DMach+ · Sunset analog</title>
+  <desc>Four drum pads with mirrored level bars. GNU GPL v3, see the project LICENSE.</desc>
+  <rect width="288" height="288" fill="#ABECB3"/>
+  <g id="mark" transform="translate(144 144) scale(1.04) translate(-144 -144)">
+    <g id="top-left">
+      <rect x="24" y="20" width="120" height="124" rx="37" fill="#253734"/>
+      <rect x="38.5" y="89.6" width="19" height="41.4" rx="7" fill="#993D11"/>
+      <rect x="62.5" y="72.35" width="19" height="58.65" rx="7" fill="#FFAC73"/>
+      <rect x="86.5" y="51.65" width="19" height="79.35" rx="7" fill="#D77963"/>
+      <rect x="110.5" y="34.4" width="19" height="96.6" rx="7" fill="#ABECB3"/>
+    </g>
+    <g id="top-right">
+      <rect x="144" y="20" width="120" height="124" rx="37" fill="#253734"/>
+      <rect x="230.5" y="89.6" width="19" height="41.4" rx="7" fill="#D7E4F7"/>
+      <rect x="206.5" y="72.35" width="19" height="58.65" rx="7" fill="#EAB531"/>
+      <rect x="182.5" y="51.65" width="19" height="79.35" rx="7" fill="#D77963"/>
+      <rect x="158.5" y="34.4" width="19" height="96.6" rx="7" fill="#82A5C9"/>
+    </g>
+    <g id="bottom-left">
+      <rect x="24" y="144" width="120" height="124" rx="37" fill="#253734"/>
+      <rect x="38.5" y="157" width="19" height="41.4" rx="7" fill="#993D11"/>
+      <rect x="62.5" y="157" width="19" height="58.65" rx="7" fill="#FFE380"/>
+      <rect x="86.5" y="157" width="19" height="79.35" rx="7" fill="#D77963"/>
+      <rect x="110.5" y="157" width="19" height="96.6" rx="7" fill="#FDDE73"/>
+    </g>
+    <g id="bottom-right">
+      <rect x="144" y="144" width="120" height="124" rx="37" fill="#253734"/>
+      <rect x="230.5" y="157" width="19" height="41.4" rx="7" fill="#993D11"/>
+      <rect x="206.5" y="157" width="19" height="58.65" rx="7" fill="#F7C473"/>
+      <rect x="182.5" y="157" width="19" height="79.35" rx="7" fill="#ABECB3"/>
+      <rect x="158.5" y="157" width="19" height="96.6" rx="7" fill="#FCDC6B"/>
+    </g>
+  </g>
+</svg>

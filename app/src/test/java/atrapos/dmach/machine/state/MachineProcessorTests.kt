@@ -447,6 +447,20 @@ class MachineProcessorTests {
     }
 
     @Test
+    fun liveStepTapsTargetTheDisplayedPattern(): Unit = runBlocking {
+        processAction(LoadAction)
+        processAction(ChangeStepsAction(Steps(64)))
+        val before = repository.unsavedPatch()
+        val expected = before.sequence.toMutableList()
+        for (step in listOf(16, 32, 48, 63)) {
+            processAction(ToggleLiveStepAction(before.presetKey, 0, step))
+            val index = Patch.sequenceIndex(0, step)
+            expected[index] = expected[index] xor Patch.sequenceMask(0)
+            assertThat(repository.unsavedPatch().sequence).isEqualTo(expected)
+        }
+    }
+
+    @Test
     fun liveStepTapsKeepSelectionAndOtherBitsAndRespectLaneLength(): Unit = runBlocking {
         processAction(LoadAction)
         processAction(SelectChannelAction(6))

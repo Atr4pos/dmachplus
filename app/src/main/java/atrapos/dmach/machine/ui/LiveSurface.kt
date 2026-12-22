@@ -160,6 +160,13 @@ internal fun LiveSurface(
     onRatchetCommand: (Int, RatchetCommand, Int) -> Unit,
     onAction: (Action) -> Unit
 ) {
+    // LIVE always follows the global pattern, independently of Sequencer's Follow preference.
+    val lastPage = (state.steps.value - 1) / Patch.PAGE_STEPS
+    val pageStart = remember(playhead, lastPage) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            (playhead.step / Patch.PAGE_STEPS).coerceIn(0, lastPage) * Patch.PAGE_STEPS
+        }
+    }
     val octaves = remember { Array(sequencerChannelOrder.size) { mutableIntStateOf(0) } }
     var armedMask by remember(state.presetKey) { mutableIntStateOf(0) }
     var overdubMask by remember(state.presetKey) { mutableIntStateOf(0) }
@@ -348,6 +355,7 @@ internal fun LiveSurface(
                             channel = voice,
                             state = state,
                             playhead = playhead,
+                            pageStart = pageStart,
                             ratchetEnabled = canRatchet,
                             onRatchetHoldChange = holdRatchet,
                             onVelocityFeedback = { step, label ->

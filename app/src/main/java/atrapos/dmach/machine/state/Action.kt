@@ -132,7 +132,7 @@ data class ToggleLiveStepAction(
 ) : DraftAction() {
     init {
         require(channel in 0 until atrapos.dmach.data.Patch.CHANNELS)
-        require(step in 0 until atrapos.dmach.data.Patch.PAGE_STEPS)
+        require(step in 0 until atrapos.dmach.data.Patch.STEPS)
     }
 }
 

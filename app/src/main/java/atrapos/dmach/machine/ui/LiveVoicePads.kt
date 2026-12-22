@@ -80,8 +80,20 @@ private class PadParameterName(
     group: String = ""
 ) {
     val full = if (group.isEmpty()) name else "$group $name"
-    val compact = (compactPadNames[name] ?: name).let { shortName ->
-        if (group.isEmpty()) shortName else "${compactPadGroups[group] ?: group} $shortName"
+    private val prefix = if (group.isEmpty()) "" else "${compactPadGroups[group] ?: group} "
+    val compact = prefix + (compactPadNames[name] ?: name)
+
+    // Either axis can be vertical, so both labels must fit the shorter side of the pad.
+    val padLabel = when {
+        group == "Filter" -> name
+        group == "Filter 1" || group == "Filter 2" -> {
+            val parameter = if (name == "Resonance") "Res" else name
+            "F${group.last()} $parameter"
+        }
+        name == "Body / Metal" -> "Body/Metal"
+        name == "Start Phase" -> "Start Ph"
+        name == "Detune" -> "${prefix}Det"
+        else -> compact
     }
 }
 
@@ -253,8 +265,8 @@ internal fun LiveVoicePads(
                 ChaosPad(
                     settingId = gestureId,
                     position = if (held) null else releasePosition ?: position,
-                    horizontalText = x.name.full,
-                    verticalText = y?.name?.full.orEmpty(),
+                    horizontalText = x.name.padLabel,
+                    verticalText = y?.name?.padLabel.orEmpty(),
                     debug = false,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     circleScale = .65f,

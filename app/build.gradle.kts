@@ -109,8 +109,8 @@ android {
         applicationId = "atrapos.dmach"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 30141
-        versionName = "0.57"
+        versionCode = 30145
+        versionName = "0.57.4"
         buildConfigField("boolean", "STARTUP_DIAGNOSTICS", "false")
         buildConfigField("boolean", "EXPORT_DIAGNOSTICS", "false")
         buildConfigField("boolean", "SEQUENCE_DIAGNOSTICS", "false")

@@ -54,7 +54,7 @@ internal class ControlScale(
     companion object {
         val polyPitch = ControlScale(" st") { it * 48 - 24 }
         val percent = ControlScale("%") { it * 100 }
-        val pan = ControlScale(" (Lâˆ’ / R+)") { it * 200 - 100 }
+        val pan = ControlScale(" (L\u2212 / R+)") { it * 200 - 100 }
         val volume = ControlScale(" dB", .1) { 20 * log10(TrackSettings.mixerGain(it.toFloat()).toDouble()) }
         fun exponential(unit: String, min: Double, max: Double, offset: Double = 0.0) =
             ControlScale(unit) { min * (max / min).pow(it) + offset }
