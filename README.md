@@ -1,4 +1,4 @@
-# DMach+ — An 8-track groovebox for Android with real-time synthesis
+# DMach+ An 8-track groovebox for Android with real-time synthesis
 
 DMach+ started as a fork of [DMach](https://github.com/simonnorberg/dmach) by Simon Norberg. It retains the original drum synthesis at its heart and has since grown into an eight-track groovebox with its own instruments, sequencer, effects and live performance workflow.
 
