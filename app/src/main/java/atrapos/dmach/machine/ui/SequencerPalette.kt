@@ -12,7 +12,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
@@ -43,16 +42,14 @@ internal class LightControls(
     val dial: Color
 )
 
-// Mix sRGB anchors in linear light, rounding only the final 8-bit channels.
-private fun linear(channel: Float): Double {
-    val value = (channel * 255).roundToInt() / 255.0
+private fun linear(channel: Int): Double {
+    val value = channel / 255.0
     return if (value <= .04045) value / 12.92 else ((value + .055) / 1.055).pow(2.4)
 }
 
-private fun interpolate(from: Float, to: Float, fraction: Double): Int {
-    val mixed = linear(from) * (1 - fraction) + linear(to) * fraction
+private fun encoded(mixed: Double): Int {
     val value = if (mixed <= .0031308) 12.92 * mixed else 1.055 * mixed.pow(1.0 / 2.4) - .055
-    return (value * 255).roundToInt()
+    return (value * 255).roundToInt().coerceIn(0, 255)
 }
 
 @Immutable
@@ -66,11 +63,26 @@ internal class VelocityRamp(
         val from = if (velocity <= 50) low else middle
         val to = if (velocity <= 50) middle else high
         val fraction = if (velocity <= 50) velocity / 50.0 else (velocity - 50) / 50.0
-        Color(
-            interpolate(from.red, to.red, fraction),
-            interpolate(from.green, to.green, fraction),
-            interpolate(from.blue, to.blue, fraction)
-        )
+        fun mix(a: Float, b: Float) =
+            linear((a * 255).roundToInt()) * (1 - fraction) + linear((b * 255).roundToInt()) * fraction
+
+        val red = mix(from.red, to.red)
+        val green = mix(from.green, to.green)
+        val blue = mix(from.blue, to.blue)
+        val g = encoded(green)
+        if (!brightens) return@Array Color(encoded(red), g, encoded(blue))
+
+        // On the compressed ramps, rounding green alone can reverse a brightness step.
+        // Carry the linear luminance error into red, then blue, with a small hue limit.
+        fun corrected(channel: Double, adjustment: Double): Int {
+            val nearest = encoded(channel)
+            return encoded(channel + adjustment).coerceIn(nearest - 3, nearest + 3)
+        }
+
+        val greenError = .7152 * (green - linear(g))
+        val r = corrected(red, greenError / .2126)
+        val b = corrected(blue, (greenError + .2126 * (red - linear(r))) / .0722)
+        Color(r, g, b)
     }
 
     operator fun get(velocity: Int): Color = levels[velocity.coerceIn(0, 100)]
@@ -93,16 +105,11 @@ internal class SequencerPalette(
     val depressed: Color,
     val pianoKey: Color,
     val velocity: VelocityRamp,
-    val controls: LightControls? = null,
-    playback: Color = selection
+    val stepFlash: Color,
+    val pageOutline: Color = selection,
+    val controls: LightControls? = null
 ) {
     val lightMode = controls != null
-    val stepFlash = when {
-        !velocity.brightens -> Color(0xFF09070A)
-        lightMode -> Color.White
-        else -> lerp(playback, Color.White, .8f)
-    }
-    val pageOutline = if (lightMode && velocity.brightens) velocity[100] else selection
     val dialCap = controls?.dial ?: face
     val dialInk = if (lightMode) contrastInk(dialCap, voiceLabel) else voiceLabel
     val blackKey = if (lightMode) Color(0xFF17171A) else unlit
@@ -158,7 +165,7 @@ internal class SequencerPalette(
     }
 }
 
-internal val LocalSequencerPalette = staticCompositionLocalOf { Starlight }
+internal val LocalSequencerPalette = staticCompositionLocalOf { Afterglow }
 
 @Composable
 internal fun MachineTheme(palette: SequencerPalette, content: @Composable () -> Unit) {

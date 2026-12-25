@@ -64,6 +64,9 @@ abstract class StateViewModel<Action, Result, ViewState>(
             StartupDiagnostics.once("action.ui.enqueue $actionType")
         }
         val sent = actionsChannel.trySend(action)
+        if (StartupDiagnostics.enabled && action is StartupDiagnostics.Traced) {
+            action.attempt?.log("enqueue accepted=${sent.isSuccess}")
+        }
         // Late callbacks after ViewModel disposal need no further processing.
         check(sent.isSuccess || sent.isClosed)
     }

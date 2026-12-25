@@ -49,7 +49,8 @@ private val Flint by lazy {
         face = Color(0xFF403D32),
         depressed = Color(0xFF636C48),
         pianoKey = Color(0xFFD6CBB6),
-        velocity = VelocityRamp(Color(0xFFCD8566), Color(0xFFD5BA70), Color(0xFFD7F893))
+        velocity = VelocityRamp(Color(0xFFCD8566), Color(0xFFCC9849), Color(0xFFA5B646)),
+        stepFlash = Color(0xFFE4FF90)
     )
 }
 
@@ -69,7 +70,8 @@ private val HighNoon by lazy {
         face = Color(0xFF9C2334),
         depressed = Color(0xFFA8725E),
         pianoKey = Color(0xFFFFDCCD),
-        velocity = VelocityRamp(Color(0xFFFF9387), Color(0xFFFFC862), Color(0xFFFFFDA8))
+        velocity = VelocityRamp(Color(0xFFF87D77), Color(0xFFED943E), Color(0xFFDDA91E)),
+        stepFlash = Color(0xFFFFFF96)
     )
 }
 
@@ -89,7 +91,8 @@ private val Oracle by lazy {
         face = Color(0xFF402366),
         depressed = Color(0xFF7E4584),
         pianoKey = Color(0xFFE2CDF3),
-        velocity = VelocityRamp(Color(0xFF9188FF), Color(0xFFFF8ECE), Color(0xFFFFE477))
+        velocity = VelocityRamp(Color(0xFF9188FF), Color(0xFFEE76BA), Color(0xFFD0A429)),
+        stepFlash = Color(0xFFFFF486)
     )
 }
 
@@ -109,7 +112,8 @@ internal val Hilltop by lazy {
         face = Color(0xFF354255),
         depressed = Color(0xFF536681),
         pianoKey = Color(0xFFB9C6D9),
-        velocity = VelocityRamp(Color(0xFFD77963), Color(0xFFEAB531), Color(0xFFFFE380))
+        velocity = VelocityRamp(Color(0xFFD77963), Color(0xFFDA942A), Color(0xFFD6A52F)),
+        stepFlash = Color(0xFFFFF686)
     )
 }
 
@@ -129,12 +133,12 @@ internal val Shore by lazy {
         face = Color(0xFF424245),
         depressed = Color(0xFF475B70),
         pianoKey = Color(0xFFCFC5BD),
-        velocity = VelocityRamp(Color(0xFF9783DF), Color(0xFF5DBAF6), Color(0xFF74EDD9)),
-        playback = Color(0xFFFFBE96)
+        velocity = VelocityRamp(Color(0xFF9783DF), Color(0xFF50A6E5), Color(0xFF38B7AB)),
+        stepFlash = Color(0xFF88FFF1)
     )
 }
 
-private val Afterglow by lazy {
+internal val Afterglow by lazy {
     SequencerPalette(
         body = Color(0xFF101417),
         panel = Color(0xFF181D21),
@@ -150,7 +154,8 @@ private val Afterglow by lazy {
         face = Color(0xFF373E46),
         depressed = Color(0xFF776243),
         pianoKey = Color(0xFFC5C7C3),
-        velocity = VelocityRamp(Color(0xFFD2718F), Color(0xFFFC9B6B), Color(0xFFFFE98D))
+        velocity = VelocityRamp(Color(0xFFD2718F), Color(0xFFEB8950), Color(0xFFD7A42E)),
+        stepFlash = Color(0xFFFFF592)
     )
 }
 
@@ -170,7 +175,8 @@ private val Meteor by lazy {
         face = Color(0xFF253734),
         depressed = Color(0xFF4D687A),
         pianoKey = Color(0xFFACC8C3),
-        velocity = VelocityRamp(Color(0xFF568ECF), Color(0xFF6FD2D6), Color(0xFFD1F1FF))
+        velocity = VelocityRamp(Color(0xFF568ECF), Color(0xFF58AAC2), Color(0xFF74AFCF)),
+        stepFlash = Color(0xFFA2FCFF)
     )
 }
 
@@ -190,7 +196,8 @@ internal val Starlight by lazy {
         face = Color(0xFF303C36),
         depressed = Color(0xFF475D47),
         pianoKey = Color(0xFFA8B5A4),
-        velocity = VelocityRamp(Color(0xFF39AAA3), Color(0xFF93D77E), Color(0xFFDDF383))
+        velocity = VelocityRamp(Color(0xFF39AAA3), Color(0xFF76B15F), Color(0xFFA1B447)),
+        stepFlash = Color(0xFFDFFF75)
     )
 }
 
@@ -210,7 +217,8 @@ private val CopperCove by lazy {
         face = Color(0xFF2D4159),
         depressed = Color(0xFF795953),
         pianoKey = Color(0xFFB8CDE0),
-        velocity = VelocityRamp(Color(0xFF658EEA), Color(0xFFD5A3B6), Color(0xFFFFCD83))
+        velocity = VelocityRamp(Color(0xFF658EEA), Color(0xFFC693A5), Color(0xFFE39A40)),
+        stepFlash = Color(0xFFFFF1B0)
     )
 }
 
@@ -231,6 +239,7 @@ private val FlintLight by lazy {
         depressed = Color(0xFFD0D2BE),
         pianoKey = Color(0xFFE2E3CF),
         velocity = VelocityRamp(Color(0xFF826134), Color(0xFF43582B), Color(0xFF102F27)),
+        stepFlash = Color(0xFFE4FF90),
         controls = LightControls(
             steps = FourColors(Color(0xFFC2CB94), Color(0xFFE9BB92), Color(0xFFB1C6AF), Color(0xFFDEC997)),
             buttons = FourColors(Color(0xFFAEB883), Color(0xFFD8A883), Color(0xFF9FB39B), Color(0xFFCFB487)),
@@ -256,7 +265,9 @@ private val CalderaLight by lazy {
         face = Color(0xFFECAD77),
         depressed = Color(0xFFE5BB96),
         pianoKey = Color(0xFFF5CCA3),
-        velocity = VelocityRamp(Color(0xFFFF916B), Color(0xFFFFCE56), Color(0xFFFFFEB4)),
+        velocity = VelocityRamp(Color(0xFFF97C5C), Color(0xFFF09832), Color(0xFFE0A91B)),
+        stepFlash = Color(0xFFFFFE91),
+        pageOutline = Color(0xFFFFFEB4),
         controls = LightControls(
             steps = FourColors(Color(0xFF491C28), Color(0xFF631E29), Color(0xFF48202A), Color(0xFF643121)),
             buttons = FourColors(Color(0xFFE88652), Color(0xFFF2C558), Color(0xFF9DCFC0), Color(0xFFFB9968)),
@@ -282,7 +293,9 @@ private val RegattaLight by lazy {
         face = Color(0xFF98D7E8),
         depressed = Color(0xFFAFD8DD),
         pianoKey = Color(0xFFBFEBEA),
-        velocity = VelocityRamp(Color(0xFF55BAE5), Color(0xFFFAD45C), Color(0xFFFFFCD3)),
+        velocity = VelocityRamp(Color(0xFF42A4D9), Color(0xFFCD9961), Color(0xFFDDAA28)),
+        stepFlash = Color(0xFFFFFEAD),
+        pageOutline = Color(0xFFFFFCD3),
         controls = LightControls(
             steps = FourColors(Color(0xFF14478B), Color(0xFF0C3272), Color(0xFF154880), Color(0xFF102E62)),
             buttons = FourColors(Color(0xFFF7984E), Color(0xFFF2CB45), Color(0xFF55CFBD), Color(0xFFFF945C)),
@@ -309,6 +322,7 @@ private val OracleLight by lazy {
         depressed = Color(0xFFCDCAEF),
         pianoKey = Color(0xFFDDDCF9),
         velocity = VelocityRamp(Color(0xFF6E4AA6), Color(0xFF5C2B91), Color(0xFF21144E)),
+        stepFlash = Color(0xFFFFF486),
         controls = LightControls(
             steps = FourColors(Color(0xFFB4A8EC), Color(0xFFEBA4CC), Color(0xFFAABEE8), Color(0xFFF2CB87)),
             buttons = FourColors(Color(0xFFA496E2), Color(0xFFDC94B5), Color(0xFF9BAADE), Color(0xFFE1B678)),
@@ -335,6 +349,8 @@ private val HilltopLight by lazy {
         depressed = Color(0xFFCBD2E2),
         pianoKey = Color(0xFFD7E4F7),
         velocity = Hilltop.velocity,
+        stepFlash = Hilltop.stepFlash,
+        pageOutline = Color(0xFFFFE380),
         controls = LightControls(
             steps = FourColors(Color(0xFF354255), Color(0xFF323F51), Color(0xFF354255), Color(0xFF323F51)),
             buttons = FourColors(Color(0xFF2B3849), Color(0xFF354255), Color(0xFF212C39), Color(0xFF463B26)),
@@ -361,13 +377,14 @@ private val ShoreLight by lazy {
         depressed = Color(0xFFCDD5D9),
         pianoKey = Color(0xFFE0E6E5),
         velocity = Shore.velocity,
+        stepFlash = Shore.stepFlash,
+        pageOutline = Color(0xFF74EDD9),
         controls = LightControls(
             steps = FourColors(Color(0xFF424245), Color(0xFF3E3F42), Color(0xFF424245), Color(0xFF3E3F42)),
             buttons = FourColors(Color(0xFF343331), Color(0xFF424245), Color(0xFF28292C), Color(0xFF263B50)),
             selected = Color(0xFF89B8E6),
             dial = Color(0xFF343331)
-        ),
-        playback = Color(0xFF994424)
+        )
     )
 }
 
@@ -388,6 +405,8 @@ private val AfterglowLight by lazy {
         depressed = Color(0xFFE8CBBE),
         pianoKey = Color(0xFFF6DCCF),
         velocity = Afterglow.velocity,
+        stepFlash = Afterglow.stepFlash,
+        pageOutline = Color(0xFFFFE98D),
         controls = LightControls(
             steps = FourColors(Color(0xFF373E46), Color(0xFF333A41), Color(0xFF373E46), Color(0xFF333A41)),
             buttons = FourColors(Color(0xFF282D31), Color(0xFF373E46), Color(0xFF181D21), Color(0xFF4E3C2B)),
@@ -414,6 +433,7 @@ private val MeteorLight by lazy {
         depressed = Color(0xFFC0D5E4),
         pianoKey = Color(0xFFD2E7F2),
         velocity = VelocityRamp(Color(0xFF006C69), Color(0xFF173E74), Color(0xFF0E1749)),
+        stepFlash = Color(0xFFA2FCFF),
         controls = LightControls(
             steps = FourColors(Color(0xFFA3C9E6), Color(0xFFA3C9E6), Color(0xFFA3C9E6), Color(0xFFA3C9E6)),
             buttons = FourColors(Color(0xFF98BCDC), Color(0xFF8DB1D2), Color(0xFF9DC2E1), Color(0xFF91B5D6)),
@@ -440,6 +460,7 @@ private val StarlightLight by lazy {
         depressed = Color(0xFFC8D8C5),
         pianoKey = Color(0xFFD9E9D7),
         velocity = VelocityRamp(Color(0xFF12745C), Color(0xFF215929), Color(0xFF0C3221)),
+        stepFlash = Color(0xFFDFFF75),
         controls = LightControls(
             steps = FourColors(Color(0xFF9ECAA6), Color(0xFF8DD3C3), Color(0xFFCDD789), Color(0xFFA6C9A1)),
             buttons = FourColors(Color(0xFF8DB793), Color(0xFF7DC0B2), Color(0xFFB7C27A), Color(0xFF93B795)),
@@ -466,6 +487,8 @@ private val HighNoonLight by lazy {
         depressed = Color(0xFFE6CAB6),
         pianoKey = Color(0xFFF4DCC6),
         velocity = HighNoon.velocity,
+        stepFlash = HighNoon.stepFlash,
+        pageOutline = Color(0xFFFFFDA8),
         controls = LightControls(
             steps = FourColors(Color(0xFF9C2334), Color(0xFF962132), Color(0xFF9C2334), Color(0xFF962132)),
             buttons = FourColors(Color(0xFF8B2030), Color(0xFF9C2334), Color(0xFF731326), Color(0xFF391018)),
@@ -492,6 +515,8 @@ private val CopperCoveLight by lazy {
         depressed = Color(0xFFCBD1E0),
         pianoKey = Color(0xFFD4E3F4),
         velocity = CopperCove.velocity,
+        stepFlash = CopperCove.stepFlash,
+        pageOutline = Color(0xFFFFCD83),
         controls = LightControls(
             steps = FourColors(Color(0xFF2D4159), Color(0xFF2A3D55), Color(0xFF2D4159), Color(0xFF2A3D55)),
             buttons = FourColors(Color(0xFF1E3249), Color(0xFF2D4159), Color(0xFF15273A), Color(0xFF523626)),

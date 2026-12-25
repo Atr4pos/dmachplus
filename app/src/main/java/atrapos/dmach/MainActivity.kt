@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -34,11 +35,13 @@ import atrapos.dmach.core.CoreDialog
 import atrapos.dmach.db.PresetRecovery
 import atrapos.dmach.machine.MachineScreen
 import atrapos.dmach.machine.state.ViewState
+import atrapos.dmach.machine.ui.LocalSequencerPalette
 import atrapos.dmach.machine.ui.palette
 import atrapos.dmach.patch.PatchScreen
 import atrapos.dmach.playback.PlaybackController
 import atrapos.dmach.settings.ThemeChoice
 import atrapos.dmach.theme.AppTheme
+import atrapos.dmach.util.FollowTrace
 import atrapos.dmach.util.StartupDiagnostics
 import atrapos.dmach.util.dumpBenchmark
 import dagger.hilt.android.AndroidEntryPoint
@@ -52,7 +55,19 @@ class MainActivity : ComponentActivity() {
 
     override fun dump(prefix: String, fd: FileDescriptor?, writer: PrintWriter, args: Array<out String>?) {
         val command = args?.singleOrNull()
-        if (BuildConfig.DEBUG && args != null && args.firstOrNull() == "dmach-audio-timing") {
+        if (BuildConfig.DEBUG && (command == "dmach-follow-begin" || command == "dmach-follow-work")) {
+            FollowTrace.begin(window, writer, measureWork = command == "dmach-follow-work")
+        } else if (BuildConfig.DEBUG && command == "dmach-follow-end") {
+            FollowTrace.stop(window, writer)
+        } else if (StartupDiagnostics.enabled && command == "dmach-play-profile-arm") {
+            if (StartupDiagnostics.playMarks >= 2) {
+                writer.println("Both Play windows used. Restart the Debug process.")
+            } else {
+                writer.print(playbackController.audioTiming(-2))
+            }
+        } else if (StartupDiagnostics.enabled && command == "dmach-play-profile") {
+            writer.print(playbackController.audioTiming(-3))
+        } else if (BuildConfig.DEBUG && args != null && args.firstOrNull() == "dmach-audio-timing") {
             // Some Android versions time out while formatting a whole multi-stream dump.
             if (args.size == 1) {
                 writer.print(playbackController.audioTiming())
@@ -62,10 +77,20 @@ class MainActivity : ComponentActivity() {
                 if (phase >= 0 && page >= 0) writer.print(playbackController.audioTiming(phase, page))
             }
         } else if (BuildConfig.DEBUG && (command == "dmach-begin" || command == "dmach-end")) {
-            dumpBenchmark(writer, command == "dmach-begin", benchmarkState?.invoke())
+            dumpBenchmark(
+                writer,
+                command == "dmach-begin",
+                benchmarkState?.invoke(),
+                playbackController::callbackBenchmark
+            )
         } else {
             super.dump(prefix, fd, writer, args)
         }
+    }
+
+    override fun onDestroy() {
+        if (BuildConfig.DEBUG) FollowTrace.stop(window)
+        super.onDestroy()
     }
 
     @Inject
@@ -109,10 +134,13 @@ class MainActivity : ComponentActivity() {
                             }
                             composable<Destination.Patch> { entry ->
                                 val route = entry.toRoute<Destination.Patch>()
-                                val palette = ThemeChoice.fromName(route.theme).palette(route.lightMode)
-                                MaterialTheme(colorScheme = palette.focusColors) {
-                                    Surface(Modifier.fillMaxSize()) {
-                                        PatchScreen(navigateUp = navController::navigateUp)
+                                val palette = ThemeChoice.fromName(route.theme, route.lightMode)
+                                    .palette(route.lightMode)
+                                CompositionLocalProvider(LocalSequencerPalette provides palette) {
+                                    MaterialTheme(colorScheme = palette.focusColors) {
+                                        Surface(Modifier.fillMaxSize()) {
+                                            PatchScreen(navigateUp = navController::navigateUp)
+                                        }
                                     }
                                 }
                             }

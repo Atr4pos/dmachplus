@@ -42,6 +42,7 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
             val newerRecall = previousState.lfoSource > result.lfoSource
             previousState.copy(
                 loadFailed = false,
+                patchGeneration = if (newerRecall) previousState.patchGeneration else previousState.patchGeneration + 1,
                 lfoSource = if (newerRecall) previousState.lfoSource else result.lfoSource,
                 voiceSettings = if (newerRecall) previousState.voiceSettings else result.voiceSettings,
                 voicePans = if (newerRecall) previousState.voicePans else result.voicePans,
@@ -197,6 +198,7 @@ object MachineStateReducer : (ViewState, Result) -> ViewState {
         } else {
             previousState.copy(
                 lfoSource = result.lfoSource ?: previousState.lfoSource,
+                patchGeneration = previousState.patchGeneration + 1,
                 steps = result.steps ?: previousState.steps,
                 tempo = result.tempo ?: previousState.tempo,
                 swing = result.swing ?: previousState.swing,

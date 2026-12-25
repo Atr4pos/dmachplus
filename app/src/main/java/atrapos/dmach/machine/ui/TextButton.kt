@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -54,6 +55,7 @@ fun TextButton(
     textStyle: TextStyle = MaterialTheme.typography.bodyMedium,
     shape: CornerBasedShape = MaterialTheme.shapes.small,
     buttonGroup: Int? = null,
+    semanticsSelected: State<Boolean>? = null,
     content: (@Composable (Color) -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -93,7 +95,7 @@ fun TextButton(
     Box(
         modifier = modifier
             .semantics {
-                this.selected = selected
+                this.selected = semanticsSelected?.value ?: selected
                 if (muted) stateDescription = mutedDescription
             }
             .combinedClickable(

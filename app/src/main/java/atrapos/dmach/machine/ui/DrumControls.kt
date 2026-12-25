@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -76,7 +77,7 @@ import kotlin.math.abs
 internal fun DrumControls(
     state: ViewState,
     onAction: (Action) -> Unit,
-    widthWithFx: Dp,
+    sizingWidth: Dp,
     modifier: Modifier = Modifier
 ) {
     val voice = state.selectedChannel
@@ -94,8 +95,8 @@ internal fun DrumControls(
     Row(modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
         if (!expanded) {
             val columns = (parameters.size + 1) / 2
-            // Keep the original column proportions and give all reclaimed FX space to the pad.
-            val knobWidth = (widthWithFx - quickHandleWidth).coerceAtLeast(0.dp) * columns / (columns + 4)
+            // Preserve the knob proportions and give the remaining width to the XY pad.
+            val knobWidth = (sizingWidth - quickHandleWidth).coerceAtLeast(0.dp) * columns / (columns + 4)
             KnobArray(parameters, state, onAction, Modifier.width(knobWidth).fillMaxHeight())
         }
         QuickHandle(
@@ -132,9 +133,7 @@ private fun KnobArray(
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val cellWidth = maxWidth / ((parameters.size + 1) / 2)
         val cellHeight = minOf(96.dp, maxHeight / 2)
-        val labelHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
-        val diameter = minOf(46.dp, cellWidth * .84f, cellHeight - minOf(labelHeight * 2, cellHeight * .5f) - 12.dp)
-            .coerceAtLeast(1.dp)
+        val diameter = focusKnobDiameter(cellWidth, cellHeight)
         Row(Modifier.fillMaxWidth().height(cellHeight * 2)) {
             for (group in groups) {
                 val columns = (group.size + 1) / 2
@@ -149,12 +148,16 @@ private fun KnobArray(
                             Row(Modifier.fillMaxWidth().weight(1f)) {
                                 for (column in 0 until columns) {
                                     val parameter = group.getOrNull(row * columns + column) ?: break
-                                    DrumKnob(
-                                        parameter,
+                                    FocusKnob(
+                                        parameter.name,
+                                        parameter.compact,
                                         parameter.read(state, voice) ?: parameter.default,
                                         diameter,
+                                        reset = parameter.default,
+                                        readout = parameter.scale::text,
                                         change = { onAction(parameter.edit(voice, it)) },
-                                        modifier = Modifier.weight(1f).fillMaxHeight()
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                        controlKey = parameter
                                     )
                                 }
                             }
@@ -167,28 +170,43 @@ private fun KnobArray(
 }
 
 @Composable
-private fun DrumKnob(
-    parameter: QuickParameter,
+internal fun focusKnobDiameter(cellWidth: Dp, cellHeight: Dp): Dp {
+    val labelHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+    return minOf(46.dp, cellWidth * .84f, cellHeight - minOf(labelHeight * 2, cellHeight * .5f) - 12.dp)
+        .coerceAtLeast(1.dp)
+}
+
+@Composable
+internal fun FocusKnob(
+    name: String,
+    label: String,
     value: Float,
     diameter: Dp,
+    reset: Float,
+    readout: (Float) -> String,
     change: (Float) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    controlKey: Any = name,
+    intervals: Int = 0,
+    enabled: Boolean = true
 ) {
     val palette = LocalSequencerPalette.current
     val currentValue by rememberUpdatedState(value)
     val currentChange by rememberUpdatedState(change)
-    var drag by remember(parameter) { mutableFloatStateOf(Float.NaN) }
+    var drag by remember(controlKey) { mutableFloatStateOf(Float.NaN) }
     val active = !drag.isNaN()
-    val shown = if (active) drag else value
-    val readout = remember(parameter, shown) { parameter.scale.text(shown) }
+    val shown = if (active) dialPosition(drag, intervals) else value
+    val display = remember(readout, shown) { readout(shown) }
     val ink = when {
+        !enabled -> palette.voiceLabel.copy(alpha = .4f)
         active -> palette.selection
         palette.lightMode -> palette.label
         else -> Color.White
     }
-    val arcColor = if (active) palette.selection else palette.accent
+    val arcColor = if (active || !enabled) ink else palette.accent
     val sweep by rememberUpdatedState(shown.coerceIn(0f, 1f) * 300f)
-    val gesture = Modifier.pointerInput(parameter) {
+    val gesture = Modifier.pointerInput(controlKey, intervals, enabled) {
+        if (!enabled) return@pointerInput
         val travel = 120.dp.toPx()
         val turnDistance = 4.dp.toPx()
         val slop = viewConfiguration.touchSlop
@@ -231,8 +249,10 @@ private fun DrumKnob(
                     val gain = .2f + .8f * t * t * (3f - 2f * t)
                     val next = (drag + movement * gain / travel).coerceIn(0f, 1f)
                     if (next != drag) {
+                        val previous = dialPosition(drag, intervals)
                         drag = next
-                        currentChange(next)
+                        val snapped = dialPosition(next, intervals)
+                        if (snapped != previous) currentChange(snapped)
                     }
                     if (!finger.pressed) break
                 }
@@ -243,24 +263,29 @@ private fun DrumKnob(
     }
     Column(
         modifier.semantics(mergeDescendants = true) {
-            contentDescription = parameter.name
-            stateDescription = readout
-            progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f)
+            contentDescription = name
+            stateDescription = display
+            if (!enabled) {
+                disabled()
+                return@semantics
+            }
+            progressBarRangeInfo = ProgressBarRangeInfo(shown, 0f..1f, (intervals - 1).coerceAtLeast(0))
             setProgress {
                 if (!it.isFinite()) return@setProgress false
-                change(it.coerceIn(0f, 1f))
+                change(dialPosition(it, intervals))
                 true
             }
         }.then(gesture).combinedClickable(
+            enabled = enabled,
             interactionSource = null,
             indication = null,
             onClick = {},
-            onDoubleClick = { change(parameter.default) }
+            onDoubleClick = { change(reset) }
         ).padding(horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
-        FittedLabel(parameter.compact, ink, Modifier.weight(1f, fill = false))
+        FittedLabel(label, ink, Modifier.weight(1f, fill = false))
         Spacer(
             Modifier.size(diameter).drawWithCache {
                 val r = size.minDimension * .31f
@@ -300,12 +325,12 @@ private fun DrumKnob(
                 }
             }
         )
-        FittedLabel(readout, arcColor, Modifier.weight(1f, fill = false))
+        FittedLabel(display, arcColor, Modifier.weight(1f, fill = false))
     }
 }
 
 @Composable
-private fun FittedLabel(text: String, color: Color, modifier: Modifier = Modifier) {
+internal fun FittedLabel(text: String, color: Color, modifier: Modifier = Modifier) {
     BasicText(
         text,
         modifier = modifier,

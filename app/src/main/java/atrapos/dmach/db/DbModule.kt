@@ -88,6 +88,8 @@ object DbModule {
 
     private const val FACTORY_30140 = "d601d442eea65ba9fa94541f81c4121303aa5c224f8a76e39accd0ba3bccad5d"
 
+    private const val FACTORY_30172 = "49384148006e5aaefd12e7fe2b621350ecd5aef8cc42d1eb018d1f6c25d207a1"
+
     private suspend fun centerFactoryMix(dao: PatchDao) {
         val titles = listOf(
             "Order Up by Yakumo",
@@ -190,30 +192,24 @@ object DbModule {
                 }
                 val previous = factoryDatabaseVersion.getString(sourceKey, null)
                 val refresh = empty || previous != factoryPresets.sourceVersion
-                // 0.52 only changes the bundled Stress Codex Max performance.
-                // Keep the installed version of that sound and all other local edits.
-                val compatible = when (factoryPresets.sourceVersion) {
-                    WITH_CODEX_MAX -> previous == BEFORE_MIX || previous == CENTERED_MIX
-                    CODEX_MAX_052 -> previous == BEFORE_MIX || previous == CENTERED_MIX || previous == WITH_CODEX_MAX
-                    WITH_PLUCKS_1 -> previous in setOf(BEFORE_MIX, CENTERED_MIX, WITH_CODEX_MAX, CODEX_MAX_052)
-                    FACTORY_30140 -> previous in setOf(
+                // The 30172 phone export adds no titles over 30140. Keep edits, deletions and selection.
+                val incremental = !empty &&
+                    refresh &&
+                    factoryPresets.sourceVersion == FACTORY_30172 &&
+                    previous in setOf(
                         BEFORE_MIX,
                         CENTERED_MIX,
                         WITH_CODEX_MAX,
                         CODEX_MAX_052,
-                        WITH_PLUCKS_1
+                        WITH_PLUCKS_1,
+                        FACTORY_30140
                     )
-                    else -> false
-                }
-                val incremental = !empty && refresh && compatible
                 if (incremental) {
                     if (previous == BEFORE_MIX) centerFactoryMix(dao)
+                    // Stress Codex Max is no longer bundled. Leave any installed copies alone.
                     val additions = buildList {
-                        if (previous != WITH_PLUCKS_1) {
-                            if (previous != CODEX_MAX_052) add("Stress Codex Max")
-                            if (factoryPresets.sourceVersion in setOf(WITH_PLUCKS_1, FACTORY_30140)) add("Plucks 1")
-                        }
-                        if (factoryPresets.sourceVersion == FACTORY_30140) {
+                        if (previous != FACTORY_30140) {
+                            if (previous != WITH_PLUCKS_1) add("Plucks 1")
                             add("Plucks 2")
                             add("Plucks 5")
                             add("cow bella 3")

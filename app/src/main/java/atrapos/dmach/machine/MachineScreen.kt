@@ -29,6 +29,7 @@ import atrapos.dmach.R
 import atrapos.dmach.machine.state.DraftAction
 import atrapos.dmach.machine.state.DraftEdit
 import atrapos.dmach.machine.state.FocusAction
+import atrapos.dmach.machine.state.MachineProcessor.PlayRejection
 import atrapos.dmach.machine.state.RetryAudioAction
 import atrapos.dmach.machine.state.RetryFocusAction
 import atrapos.dmach.machine.state.RetryLoadAction
@@ -53,6 +54,7 @@ fun MachineScreen(
     viewModel: MachineViewModel = hiltViewModel()
 ) {
     val state by viewModel.viewState.collectAsStateWithLifecycle()
+    val requestedPlay by viewModel.requestedPlay.collectAsStateWithLifecycle()
     val presetInfo by viewModel.presetInfo.collectAsStateWithLifecycle(initialValue = null)
     val currentState = presetInfo?.let { (info, source) -> state.withPresetInfo(info, source) } ?: state
 
@@ -124,6 +126,8 @@ fun MachineScreen(
             exports = viewModel.exports,
             soundName = soundNames[state.selectedChannel],
             state = currentState,
+            playRequested = requestedPlay != null,
+            onTransport = viewModel.toggleTransport,
             onAction = { action ->
                 if (action is FocusAction && (!loaded || pendingFocus != null)) {
                     pendingFocus = action
@@ -141,7 +145,24 @@ fun MachineScreen(
             onClickPatch = { bank -> navigateToPatch(bank, state.settings.theme, palette.lightMode) }
         )
         val notificationFailed by viewModel.notificationFailed.collectAsStateWithLifecycle()
-        if (notificationFailed) {
+        val rejection by viewModel.playRejection.collectAsStateWithLifecycle()
+        val reason = rejection
+        if (reason != null) {
+            LaunchedEffect(reason) {
+                kotlinx.coroutines.delay(3000L)
+                viewModel.playRejection.compareAndSet(reason, null)
+            }
+            Popup(alignment = Alignment.BottomCenter) {
+                Snackbar {
+                    val message = when (reason) {
+                        PlayRejection.FOCUS -> R.string.play_focus_denied
+                        PlayRejection.SERVICE -> R.string.play_service_unavailable
+                        PlayRejection.AUDIO -> R.string.play_audio_unavailable
+                    }
+                    Text(stringResource(message))
+                }
+            }
+        } else if (notificationFailed) {
             var dismissed by remember { mutableStateOf(false) }
             if (!dismissed) {
                 Popup(alignment = Alignment.BottomCenter) {

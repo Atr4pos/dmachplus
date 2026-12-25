@@ -163,6 +163,7 @@ class PatchFiles @Inject constructor(
             require(sequence.size == Patch.GROUPS * Patch.STEPS && sequence.all { it in 0..7 })
             require(mutedChannels.all { it in 0 until Patch.CHANNELS })
             require(selectedChannel in 0 until Patch.CHANNELS)
+            // Accept the original file range and cap the working tempo when loading.
             require(tempo in 1..1000 && swing in 0..75 && steps in 8..Patch.STEPS)
             val defaults = defaultPatch().channels
             require(channels.size == defaults.size || (version <= 2 && channels.size == 7))
@@ -206,7 +207,7 @@ class PatchFiles @Inject constructor(
                 mutedChannels.toPersistentSet(),
                 converted.toPersistentList(),
                 selectedChannel,
-                Tempo(tempo),
+                Tempo.bounded(tempo),
                 Swing(swing.coerceIn(0, 50)),
                 Steps(steps),
                 effects = effects,

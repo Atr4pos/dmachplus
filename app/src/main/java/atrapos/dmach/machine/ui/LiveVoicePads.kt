@@ -2,18 +2,20 @@ package atrapos.dmach.machine.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -82,19 +84,6 @@ private class PadParameterName(
     val full = if (group.isEmpty()) name else "$group $name"
     private val prefix = if (group.isEmpty()) "" else "${compactPadGroups[group] ?: group} "
     val compact = prefix + (compactPadNames[name] ?: name)
-
-    // Either axis can be vertical, so both labels must fit the shorter side of the pad.
-    val padLabel = when {
-        group == "Filter" -> name
-        group == "Filter 1" || group == "Filter 2" -> {
-            val parameter = if (name == "Resonance") "Res" else name
-            "F${group.last()} $parameter"
-        }
-        name == "Body / Metal" -> "Body/Metal"
-        name == "Start Phase" -> "Start Ph"
-        name == "Detune" -> "${prefix}Det"
-        else -> compact
-    }
 }
 
 // OSC pulse width, oscillator/sub levels, velocity to amp, filter type, key tracking, drive and ADSR, amp sustain and release,
@@ -191,7 +180,9 @@ internal fun LiveVoicePads(
 
     val assignments = state.performance.tracks[channel].livePads
     val selectParam = stringResource(R.string.live_select_param)
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         repeat(2) { pad ->
             val defaults = when (channel) {
                 6 -> if (pad == 0) LivePadAssignment(1, 2) else LivePadAssignment(24, 25)
@@ -219,66 +210,70 @@ internal fun LiveVoicePads(
                 onAssign(AssignLivePadAction(state.presetKey, channel, pad, horizontal, id, displayed, stored))
             }
 
-            key(state.presetKey, channel, pad) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PadParameterMenu(
-                        selectedId = axisX,
-                        axisPrefix = if (axisX == defaults.x) "X: " else "",
-                        prompt = selectParam,
-                        axisLabel = stringResource(R.string.live_select_x_param),
-                        parameters = parameters,
-                        onSelect = { id -> assign(horizontal = true, id = id) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    PadParameterMenu(
-                        selectedId = axisY,
-                        axisPrefix = if (axisY == defaults.y) "Y: " else "",
-                        prompt = selectParam,
-                        axisLabel = stringResource(R.string.live_select_y_param),
-                        parameters = parameters,
-                        excluded = axisX,
-                        onSelect = { id -> assign(horizontal = false, id = id) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            val position = y?.let { Position(x.value, it.value) }
-            key(channel, pad, axisX, axisY, state.presetKey) {
-                var held by remember { mutableStateOf(false) }
-                var releasePosition by remember(position) { mutableStateOf<Position?>(null) }
-                var gestureId by remember { mutableIntStateOf(0) }
-                fun release() {
-                    if (!held) return
-                    releasePosition = NativeSequencer.livePad(pad, -1, 0, 0, 0f, 0f)?.let {
-                        Position(it[0], it[1])
+            Column(
+                Modifier.weight(1f).fillMaxWidth().background(colors.surfaceContainerHigh, shape)
+                    .border(1.dp, colors.outlineVariant, shape).padding(2.dp)
+            ) {
+                key(state.presetKey, channel, pad) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PadParameterMenu(
+                            selectedId = axisX,
+                            axisPrefix = "X: ",
+                            prompt = selectParam,
+                            axisLabel = stringResource(R.string.live_select_x_param),
+                            parameters = parameters,
+                            onSelect = { id -> assign(horizontal = true, id = id) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(1.dp).height(10.dp).background(colors.outlineVariant))
+                        PadParameterMenu(
+                            selectedId = axisY,
+                            axisPrefix = "Y: ",
+                            prompt = selectParam,
+                            axisLabel = stringResource(R.string.live_select_y_param),
+                            parameters = parameters,
+                            excluded = axisX,
+                            onSelect = { id -> assign(horizontal = false, id = id) },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    held = false
-                    // Reset the local touch marker even when two releases yield identical values.
-                    gestureId++
                 }
-                LifecycleResumeEffect(Unit) { onPauseOrDispose { release() } }
-                ChaosPad(
-                    settingId = gestureId,
-                    position = if (held) null else releasePosition ?: position,
-                    horizontalText = x.name.padLabel,
-                    verticalText = y?.name?.padLabel.orEmpty(),
-                    debug = false,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    circleScale = .65f,
-                    textStyle = MaterialTheme.typography.labelSmall,
-                    onTouchEnd = ::release,
-                    onPositionChange = { next ->
-                        if (axisY != null) {
-                            NativeSequencer.livePad(pad, channel, axisX, axisY, next.x, next.y)
-                            held = true
+                val position = y?.let { Position(x.value, it.value) }
+                key(channel, pad, axisX, axisY, state.presetKey) {
+                    var held by remember { mutableStateOf(false) }
+                    var releasePosition by remember(position) { mutableStateOf<Position?>(null) }
+                    var gestureId by remember { mutableIntStateOf(0) }
+                    fun release() {
+                        if (!held) return
+                        releasePosition = NativeSequencer.livePad(pad, -1, 0, 0, 0f, 0f)?.let {
+                            Position(it[0], it[1])
                         }
+                        held = false
+                        // Reset the local touch marker even when two releases yield identical values.
+                        gestureId++
                     }
-                )
+                    LifecycleResumeEffect(Unit) { onPauseOrDispose { release() } }
+                    PadCircle(
+                        settingId = gestureId,
+                        position = if (held) null else releasePosition ?: position,
+                        modifier = Modifier.weight(1f).fillMaxWidth().background(colors.surface, shape),
+                        circleScale = .55f,
+                        precisionControl = false,
+                        onPrecisionChange = {},
+                        crosshairs = true,
+                        onTouchEnd = ::release,
+                        onPositionChange = { next ->
+                            if (axisY != null) {
+                                NativeSequencer.livePad(pad, channel, axisX, axisY, next.x, next.y)
+                                held = true
+                            }
+                        }
+                    )
+                }
             }
         }
     }
@@ -303,13 +298,14 @@ private fun PadParameterMenu(
             Modifier.fillMaxWidth()
                 .clickable(onClickLabel = axisLabel, role = Role.Button) { expanded = true }
                 .semantics { contentDescription = name?.full ?: axisLabel }
-                .padding(horizontal = 2.dp)
+                .padding(horizontal = 2.dp),
+            contentAlignment = Alignment.Center
         ) {
             BasicText(
                 "$axisPrefix${name?.compact ?: stringResource(R.string.live_select_param_short)}",
                 Modifier.clearAndSetSemantics {},
                 style = LocalTextStyle.current.copy(color = LocalContentColor.current, lineHeight = 14.sp),
-                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 10.sp, stepSize = .25.sp),
+                autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 10.sp, stepSize = .25.sp),
                 softWrap = false,
                 maxLines = 1,
                 overflow = TextOverflow.Clip

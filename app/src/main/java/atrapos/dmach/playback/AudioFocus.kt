@@ -81,6 +81,10 @@ class AudioFocus(
         !requested || systemFocus == SystemFocus.DENIED
     }
 
+    internal fun denied(): Boolean = synchronized(focusLock) { systemFocus == SystemFocus.DENIED }
+
+    internal fun focusState(): String = synchronized(focusLock) { systemFocus.name }
+
     private fun evaluateFocus(ignore: Boolean): Boolean {
         if (ignore) {
             // Ignore is a logical grant for the current request. The processor

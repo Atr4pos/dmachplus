@@ -11,7 +11,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -39,7 +38,7 @@ fun BassPanel(
     modifier: Modifier = Modifier,
     menuHeight: Dp = 36.dp,
     page: Int = 0,
-    source: Long = 0L,
+    patchGeneration: Int = 0,
     onPageChange: (Int) -> Unit = {}
 ) {
     val currentAction by rememberUpdatedState(onAction)
@@ -48,13 +47,11 @@ fun BassPanel(
         currentAction(BassPerformanceAction(false, false))
     }
     val editor = remember(bass, onAction) { BassEditor(bass, onAction) }
-    SynthEditor(bassTabs, page, onPageChange, menuHeight, modifier) { selected ->
-        key(source) {
-            when (selected) {
-                1 -> editor.Filter()
-                2 -> editor.AmpAndPlay(gain)
-                else -> editor.Mixer()
-            }
+    SynthEditor(bassTabs, page, onPageChange, menuHeight, modifier, patchGeneration) { selected ->
+        when (selected) {
+            1 -> editor.Filter()
+            2 -> editor.AmpAndPlay(gain)
+            else -> editor.Mixer()
         }
     }
 }

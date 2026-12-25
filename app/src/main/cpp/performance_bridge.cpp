@@ -284,6 +284,9 @@ struct Control {
     t_clock* gate = nullptr;
     bool tickPending = false;
     t_symbol* channels[8]{};
+    t_symbol* polyOscillators{};
+    t_symbol* polyFilters{};
+    t_symbol* polyShared{};
     t_symbol* pans[8]{};
     t_symbol* delaySends[8]{};
     t_symbol* reverbSends[8]{};
@@ -380,6 +383,7 @@ struct Control {
     float modalBase[modalControlCount]{}, modalLast[modalControlCount + 1]{};
     int polyphony = 8;
     int lastPlayedNote = 48; // Command 23 mirrors the patch's POLY fallback.
+    int gateFallbackNote = 48; // A gate may outlive its step and subsequent Focus edits.
     int stepFallbackNote = 48;
     uint64_t age = 0;
     float tempo = 120.f;
@@ -740,7 +744,19 @@ void sendParameter(Control& e, int channel, int parameter, float value) {
         if (channel == 5 && parameter == 7) engineValue *= std::log(1000.f) / std::log(10000.f);
         if (channel == 5 && parameter == 6) engineValue *= std::log(29.f) / std::log(1000.f);
         t_atom atoms[2]; SETFLOAT(atoms, static_cast<float>(parameter)); SETFLOAT(atoms + 1, engineValue);
-        sendList(e.channels[channel]->s_thing, e.list, 2, atoms);
+#ifndef NDEBUG
+        // Count only delivered POLY parameter lists. Includes edits and recall.
+        benchmark::Timer dispatch(benchmark::PolyDispatch, channel == 7 && parameter < 61);
+#endif
+        auto* receiver = e.channels[channel];
+        if (channel == 7) {
+            // Each voice still receives edits while asleep. Only resonance and
+            // mode belong to the shared patch. Older patches listen on syn.
+            auto* target = parameter < oscillatorParametersCount ? e.polyOscillators :
+                (parameter == 37 || parameter == 50) ? e.polyShared : e.polyFilters;
+            if (target->s_thing) receiver = target;
+        }
+        sendList(receiver->s_thing, e.list, 2, atoms);
     }
     e.last[channel][parameter] = value;
 }
@@ -776,7 +792,7 @@ void reconcile(Control& e, VoiceEvent event = VoiceEvent::Update) {
     bool wanted[128]{};
     const bool hasChord = e.sequenceChordCount == 0 && e.sequencePitch < 0 && e.heldCount != 0;
     const bool sequenceNote = e.playing && e.open && !hasChord;
-    const int sequencePitch = e.sequencePitch >= 0 ? e.sequencePitch : e.lastPlayedNote;
+    const int sequencePitch = e.sequencePitch >= 0 ? e.sequencePitch : e.gateFallbackNote;
     bool chord[128]{};
     if (sequenceNote) {
         for (int i = 0; i < e.sequenceChordCount; ++i) {
@@ -1048,7 +1064,10 @@ void updateClock(Control& e) {
 void tick(ControlObject* x) {
     auto& e = *x->engine;
     e.tickPending = false;
-    if (hasActiveLfo(e)) modulate(e, true);
+    if (hasActiveLfo(e)) {
+        DMACH_TIME_STAGE(PeriodicModulation);
+        modulate(e, true);
+    }
     for (auto& slot : e.voices) if (!slot.on) slot.tail = std::max(0.f, slot.tail - 5.f);
     updateClock(e);
 }
@@ -1292,7 +1311,9 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
         if (channel == 6 && parameter == 0) e.last[6][0] = std::numeric_limits<float>::quiet_NaN();
         if (!e.routed[channel][parameter]) {
             sendParameter(e, channel, parameter, e.base[channel][parameter]);
-        } else if (e.stagingPreset || e.refreshModulation ||
+        // A staged base edit uses the current routes until command 42 commits
+        // their replacement. That commit refreshes all targets, as do retries.
+        } else if (e.refreshModulation ||
                    (e.effectsValid && (!std::isfinite(e.effectLast[0]) || !std::isfinite(e.effectLast[satDriveIndex]) ||
                     !std::isfinite(e.effectLast[satTrimIndex]))) || (e.modalValid && !std::isfinite(e.modalLast[0]))) {
             modulate(e, false);
@@ -1425,6 +1446,7 @@ void dispatchControlMessage(Control& e, int count, t_atom* atoms) {
         if (step < 0 || e.velocities[7][step] <= 0.f) return;
         if (!e.muted) e.triggeredLanes |= 1u << 7;
         e.gateStep = step;
+        e.gateFallbackNote = e.lastPlayedNote;
         e.gateShift = 0;
         e.sequenceVelocity = e.velocities[7][step];
         e.sequencePitch = e.stepNotes[1][step];
@@ -1770,6 +1792,9 @@ void* createControl() {
     for (auto& lane : e.stepNotes) std::fill(std::begin(lane), std::end(lane), -1);
     const char* channels[]{"bd", "sd", "cp", "tt", "cb", "hh", "bas", "syn"};
     e.list = sym("list");
+    e.polyOscillators = sym("syn-osc");
+    e.polyFilters = sym("syn-filter");
+    e.polyShared = sym("syn-shared");
     e.bassControls = sym("dmach-bass-controls");
     e.bassPitch = sym("dmach-bass-pitch");
     e.effects = sym("dmach-fx");

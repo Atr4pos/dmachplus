@@ -42,7 +42,7 @@ internal enum class TimingControl(
     val suffix: String = ""
 ) {
     STEPS(R.string.steps, 8, 64),
-    BPM(R.string.bpm, 1, 1000),
+    BPM(R.string.bpm, 1, Tempo.MAX),
     SWING(R.string.swing, 0, 50, "%");
 
     val scale = ControlScale(suffix) { min + it * (max - min) }
@@ -51,7 +51,7 @@ internal enum class TimingControl(
 
     fun edit(value: Int): DraftAction = when (this) {
         STEPS -> ChangeStepsAction(Steps(value))
-        BPM -> ChangeTempoAction(Tempo(value))
+        BPM -> ChangeTempoAction(Tempo.bounded(value))
         SWING -> ChangeSwingAction(Swing(value))
     }
 }

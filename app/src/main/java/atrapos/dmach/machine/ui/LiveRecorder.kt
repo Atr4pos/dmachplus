@@ -354,7 +354,9 @@ internal fun LiveRecordingButton(recorder: LiveRecorder, modifier: Modifier = Mo
                 if (recorder.recording) recorder.stop() else recorder.start()
             },
         contentAlignment = Alignment.Center
-    ) { Text("Rec", color = Color.White, fontSize = 12.sp, maxLines = 1) }
+    ) {
+        Text("Rec", color = Color.White, fontSize = 12.sp, maxLines = 1)
+    }
 }
 
 @Composable

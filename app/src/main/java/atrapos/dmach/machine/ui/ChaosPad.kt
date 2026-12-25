@@ -214,14 +214,15 @@ internal fun PadCircle(
     onPrecisionChange: (Boolean) -> Unit,
     circleScale: Float,
     onTouchEnd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    crosshairs: Boolean = false
 ) {
     val currentOnPositionChange by rememberUpdatedState(onPositionChange)
     val currentOnTouchEnd by rememberUpdatedState(onTouchEnd)
     val currentOnPrecisionChange by rememberUpdatedState(onPrecisionChange)
     val surface = MaterialTheme.colorScheme.secondary
     val radius = AppTheme.dimens.circleRadius.toPx() * circleScale
-    val strokeWidth = AppTheme.dimens.paddingSmall.toPx()
+    val strokeWidth = if (crosshairs) 2.dp.toPx() else AppTheme.dimens.paddingSmall.toPx()
 
     var size by remember { mutableStateOf(IntSize.Zero) }
 
@@ -338,7 +339,23 @@ internal fun PadCircle(
                 }
             }
             .drawBehind {
+                if (crosshairs) {
+                    val tick = 1.8.dp.toPx()
+                    val tickAlpha = .375f
+                    val tickWidth = .5.dp.toPx().coerceAtLeast(1f)
+                    for (i in 1..3) {
+                        for (j in 1..3) {
+                            val x = this.size.width * i / 4
+                            val y = this.size.height * j / 4
+                            drawLine(surface, Offset(x - tick, y), Offset(x + tick, y), tickWidth, alpha = tickAlpha)
+                            drawLine(surface, Offset(x, y - tick), Offset(x, y + tick), tickWidth, alpha = tickAlpha)
+                        }
+                    }
+                }
                 circleOffset?.let { center ->
+                    if (crosshairs) {
+                        drawCircle(surface, 1.3.dp.toPx(), center)
+                    }
                     drawCircle(
                         color = surface,
                         radius = radius,

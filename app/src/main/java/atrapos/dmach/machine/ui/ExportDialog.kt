@@ -218,7 +218,8 @@ fun ExportDialog(
     MenuDialog(
         title = stringResource(R.string.export_wave_file),
         onDismiss = { if (canDismiss) onDismiss() },
-        dismissible = canDismiss
+        dismissible = canDismiss,
+        showCloseFooter = busy
     ) {
         Column(
             modifier.fillMaxWidth(),
@@ -298,6 +299,8 @@ fun ExportDialog(
                 }
                 Text(
                     stringResource(format),
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -360,6 +363,7 @@ fun ExportDialog(
                     MenuAction(stringResource(R.string.share), {
                         request(ExportDestination.SHARE)
                     }, Modifier.weight(1f))
+                    MenuAction(stringResource(R.string.close), onDismiss, Modifier.weight(1f))
                 }
             }
         }

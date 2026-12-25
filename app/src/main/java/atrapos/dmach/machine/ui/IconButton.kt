@@ -50,8 +50,11 @@ fun IconButton(
     selectedBackground: Color = MaterialTheme.colorScheme.secondary,
     selectedTint: Color = MaterialTheme.colorScheme.onSecondary,
     onDoubleClick: (() -> Unit)? = null,
-    caption: String? = null
+    caption: String? = null,
+    beforeClick: (() -> Unit)? = null,
+    enabled: Boolean = true
 ) {
+    val startedClick = dropUnlessStarted(block = onClick)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val background = if (pressed || selected) selectedBackground else unselectedBackground
@@ -64,10 +67,17 @@ fun IconButton(
                 shape = MaterialTheme.shapes.small
             )
             .combinedClickable(
-                onClick = dropUnlessStarted(block = onClick),
+                onClick = if (beforeClick == null) {
+                    startedClick
+                } else {
+                    {
+                        beforeClick()
+                        startedClick()
+                    }
+                },
                 onDoubleClick = onDoubleClick?.let { dropUnlessStarted(block = it) },
                 onLongClick = hapticClick(block = onLongClick),
-                enabled = true,
+                enabled = enabled,
                 role = Role.Button,
                 interactionSource = interactionSource,
                 indication = null
@@ -79,7 +89,7 @@ fun IconButton(
         Icon(
             imageVector = icon,
             contentDescription = stringResource(description),
-            tint = tint,
+            tint = if (enabled) tint else tint.copy(alpha = .38f),
             modifier = if (caption == null) {
                 Modifier.fillMaxSize().padding(iconPadding)
             } else {

@@ -71,7 +71,11 @@ class ThemeTests {
                 suspend fun current() = settings.settings.first().let { it.theme.palette(it.lightMode) }
                 if (pass == 0) {
                     assertThat(initial.lightMode).isFalse()
-                    assertThat(current()).isSameInstanceAs(Starlight)
+                    assertThat(current()).isSameInstanceAs(Afterglow)
+                    settings.updateSetting(BooleanSetting.LIGHT_MODE, true)
+                    assertThat(current()).isSameInstanceAs(ThemeChoice.COPPER_COVE.palette(true))
+                    settings.updateSetting(BooleanSetting.LIGHT_MODE, false)
+                    assertThat(current()).isSameInstanceAs(Afterglow)
                     assertThat(settings.settings.first().focusFxVisible).isTrue()
                     settings.updateSetting(BooleanSetting.FOCUS_FX_VISIBLE, false)
                     store.edit { it[legacy] = true }
@@ -107,7 +111,9 @@ class ThemeTests {
                     }
                     settings.updateSetting(BooleanSetting.LIGHT_MODE, false)
                     store.edit { it[key] = "unknown" }
-                    assertThat(current()).isSameInstanceAs(Starlight)
+                    assertThat(current()).isSameInstanceAs(Afterglow)
+                    settings.updateSetting(BooleanSetting.LIGHT_MODE, true)
+                    assertThat(current()).isSameInstanceAs(ThemeChoice.COPPER_COVE.palette(true))
                 }
             } finally {
                 job.cancelAndJoin()

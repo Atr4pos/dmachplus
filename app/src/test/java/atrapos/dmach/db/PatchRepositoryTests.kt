@@ -49,6 +49,20 @@ class PatchRepositoryTests {
     }
 
     @Test
+    fun legacyTempoIsCappedForPlaybackAndBrowsingWithoutChangingStoredRow() = runBlocking {
+        val patch = TestPatchDao().patch
+        val entity = patch.toEntity(patch.title).copy(tempo = 1000)
+        val dao = mock<PatchDao>()
+        val row = PatchMetadata(entity.title, entity.bank, entity.swing, entity.tempo, entity.steps)
+        whenever(dao.getPresetEntries()).thenReturn(flowOf(listOf(row)))
+
+        assertThat(PatchRepository(dao).presetEntries().first().single().tempo).isEqualTo(420)
+        assertThat(entity.toPatch().tempo).isEqualTo(Tempo(420))
+        assertThat(entity.tempo).isEqualTo(1000)
+        assertThat(entity.copy(tempo = 419).toPatch().tempo).isEqualTo(Tempo(419))
+    }
+
+    @Test
     fun legacyPresetSwingIsCappedWithoutChangingStoredRow() = runBlocking {
         val patch = TestPatchDao().patch
         val entity = patch.toEntity(patch.title).copy(swing = 75)

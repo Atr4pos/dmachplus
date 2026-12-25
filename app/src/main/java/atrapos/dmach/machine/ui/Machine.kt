@@ -47,6 +47,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -92,9 +94,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.dropUnlessResumed
+import atrapos.dmach.BuildConfig
 import atrapos.dmach.R
 import atrapos.dmach.core.AppIcons
 import atrapos.dmach.core.PredictiveBackProgress
@@ -127,9 +135,7 @@ import atrapos.dmach.machine.state.ExportAction
 import atrapos.dmach.machine.state.ExportFileAction
 import atrapos.dmach.machine.state.FocusAction
 import atrapos.dmach.machine.state.KeyboardStepAction
-import atrapos.dmach.machine.state.PanicAction
 import atrapos.dmach.machine.state.PasteStepAction
-import atrapos.dmach.machine.state.PlayPauseAction
 import atrapos.dmach.machine.state.RatchetRateAction
 import atrapos.dmach.machine.state.ReleaseBassPadAction
 import atrapos.dmach.machine.state.RestoreEditAction
@@ -147,27 +153,15 @@ import atrapos.dmach.settings.Settings
 import atrapos.dmach.settings.ThemeChoice
 import atrapos.dmach.theme.AppTheme
 import atrapos.dmach.theme.MutedChannel
+import atrapos.dmach.util.FollowTrace
+import atrapos.dmach.util.StartupDiagnostics
 
 internal val sequencerFont = FontFamily(Font(R.font.chakra_petch_medium))
 
 @Composable
-private fun patchConfirmation(settings: Settings, reset: Boolean): String {
-    val scope = listOfNotNull(
-        if (settings.sequenceEnabled) stringResource(R.string.scope_sequence) else null,
-        if (settings.soundEnabled) {
-            stringResource(if (reset) R.string.scope_sound else R.string.scope_random_sound)
-        } else {
-            null
-        },
-        if (settings.panEnabled) stringResource(R.string.scope_pan) else null,
-        if (reset) stringResource(R.string.scope_effects) else null
-    )
-    if (scope.isEmpty()) return stringResource(R.string.nothing_randomized)
-    val prompt = stringResource(
-        if (reset) R.string.confirm_reset_patch else R.string.confirm_randomize_patch,
-        scope.joinToString(", ")
-    )
-    return if (reset && settings.soundEnabled && !settings.sequenceEnabled) {
+private fun resetConfirmation(settings: Settings): String {
+    val prompt = stringResource(R.string.confirm_reset_patch)
+    return if (settings.soundEnabled && !settings.sequenceEnabled) {
         "$prompt\n\n${stringResource(R.string.reset_hidden_hits)}"
     } else {
         prompt
@@ -175,9 +169,22 @@ private fun patchConfirmation(settings: Settings, reset: Boolean): String {
 }
 
 @Composable
+private fun randomizeConfirmation(settings: Settings): String {
+    val scope = listOfNotNull(
+        if (settings.sequenceEnabled) stringResource(R.string.scope_sequence) else null,
+        if (settings.soundEnabled) stringResource(R.string.scope_random_sound) else null,
+        if (settings.panEnabled) stringResource(R.string.scope_pan) else null
+    )
+    if (scope.isEmpty()) return stringResource(R.string.nothing_randomized)
+    return stringResource(R.string.confirm_randomize_patch, scope.joinToString(", "))
+}
+
+@Composable
 fun Machine(
     exports: atrapos.dmach.machine.ExportSession,
     state: ViewState,
+    playRequested: Boolean,
+    onTransport: (StartupDiagnostics.PlayAttempt?) -> Unit,
     onAction: (Action) -> Unit,
     onClickPatch: (String?) -> Unit,
     onRatchetCommand: (Int, RatchetCommand, Int) -> Unit,
@@ -186,6 +193,7 @@ fun Machine(
     confirmationSession: String = "",
     history: EditAvailability? = null
 ) {
+    val machineTiming = FollowTrace.work?.machine?.start()
     val palette = LocalSequencerPalette.current
     var showLive by rememberSaveable { mutableStateOf(false) }
     val recorder = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel<LiveRecorder>()
@@ -205,9 +213,9 @@ fun Machine(
         )
     }
     var effectsPanel by rememberSaveable { mutableStateOf<String?>(null) }
-    // A sequencer shortcut can open an effect even when the rail is normally hidden.
+    var fxShown by remember(showLive) { mutableStateOf(false) }
+    var effectFromSequencer by rememberSaveable { mutableStateOf(false) }
     val editingEffect = effectsPanel != null && effectsPanel != "LFO"
-    val fxVisible = state.settings.focusFxVisible || editingEffect
     // A rotation keeps the ViewModel. A restored process must never revive an old confirmation.
     var showResetConfirmation by key(confirmationSession, state.lfoSource) {
         rememberSaveable { mutableStateOf(false) }
@@ -222,7 +230,13 @@ fun Machine(
     val tapConfig = LocalViewConfiguration.current
     var bassPage by rememberSaveable { mutableIntStateOf(0) }
     var synthPage by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(state.showFocus) { if (!state.showFocus) effectsPanel = null }
+    LaunchedEffect(state.showFocus) {
+        if (!state.showFocus) {
+            fxShown = false
+            effectsPanel = null
+            effectFromSequencer = false
+        }
+    }
     val context = LocalContext.current
     var selectedPage by rememberSaveable { mutableIntStateOf(0) }
     var waitingForPage by rememberSaveable { mutableStateOf(false) }
@@ -231,7 +245,12 @@ fun Machine(
     val activeWheel = wheel?.takeIf { it.held }
     val selectedLane = activeWheel?.channel ?: state.selectedChannel
     val visibleSteps = activeWheel?.patternSteps ?: state.steps
-    val page = (activeWheel?.page ?: selectedPage).coerceIn(0, (visibleSteps.value - 1) / Patch.PAGE_STEPS)
+    // Defer reading selection to the grid and page buttons. The rail and toolbar do not depend on it.
+    val visiblePage = remember(activeWheel?.page, visibleSteps) {
+        derivedStateOf {
+            (activeWheel?.page ?: selectedPage).coerceIn(0, (visibleSteps.value - 1) / Patch.PAGE_STEPS)
+        }
+    }
     LaunchedEffect(lastPage) {
         selectedPage = selectedPage.coerceIn(0, lastPage)
     }
@@ -259,24 +278,19 @@ fun Machine(
     )
     val manualTarget = state.armedTarget?.takeIf { capture == RecordMode.OFF && it.step < state.steps.value }
 
-    val editor = remember(state.sequenceId, page, visibleSteps, showLive) { StepEditorState() }
-    val currentEditor by rememberUpdatedState(editor)
     val follow = state.settings.follow
-    LaunchedEffect(playhead, follow, showLive, lastPage) {
-        if (!follow || lastPage == 0) waitingForPage = false
-        if (!follow || showLive || lastPage == 0) return@LaunchedEffect
-        // Observe boundaries, never fade frames. While editing, even a loop wrap cannot move the grid.
-        playhead.followPages(lastPage) {
-            val edit = currentEditor
-            wheel?.held == true || edit.pressed != null || edit.editingStep != null
-        }.collect { playing ->
-            when {
-                playing == PAGE_HELD -> waitingForPage = true
-                playing < 0 -> Unit
-                playing == selectedPage -> waitingForPage = false
-                !waitingForPage -> selectedPage = playing
-            }
+    // Only the pending manual target needs observation in LIVE. Reset the crossing
+    // origin on transport or length changes so a restart cannot count as a wrap.
+    var waitFrom by remember(state.isPlaying, state.steps) { mutableIntStateOf(-1) }
+    if (waitingForPage && follow && state.isPlaying && lastPage > 0) {
+        LaunchedEffect(playhead, selectedPage, state.steps) {
+            val target = selectedPage
+            playhead.awaitPage(target, waitFrom, state.steps.value)
+            if (selectedPage == target) waitingForPage = false
         }
+    }
+    LaunchedEffect(follow, lastPage) {
+        if (!follow || lastPage == 0) waitingForPage = false
     }
 
     val shapeMedium = MaterialTheme.shapes.medium
@@ -284,6 +298,14 @@ fun Machine(
     val quickWidth = key(confirmationSession) { rememberSaveable { mutableFloatStateOf(0f) } }
     val quickMemory = key(confirmationSession) { rememberSaveableStateHolder() }
     val currentOnAction by rememberUpdatedState(onAction)
+
+    fun openSequencerEffect(panel: String) {
+        fxShown = true
+        effectFromSequencer = true
+        currentOnAction(FocusAction(true))
+        effectsPanel = panel
+    }
+
     var configuringTiming by rememberSaveable { mutableStateOf(false) }
     val openTiming = dropUnlessResumed {
         configuringTiming = true
@@ -306,6 +328,7 @@ fun Machine(
             (state.showFocus || showLive)
     )
 
+    machineTiming?.end()
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -322,10 +345,10 @@ fun Machine(
         val toolbarButtonWidth = (maxWidth * .055f).coerceIn(36.dp, 56.dp)
         val voiceButtonWidth = (maxWidth * .06f).coerceIn(36.dp, 64.dp) - paddingSmall
         val buttonWidth = ((toolbarButtonWidth + voiceButtonWidth) / 2f * 1.1f).coerceAtLeast(48.dp)
-        val fxWidth = if (state.selectedChannel in 0..5) buttonWidth - 4.dp else buttonWidth
+        val transportWidth = (maxWidth * .054f).coerceIn(32.dp, buttonWidth - 2.dp)
         val voiceRailWidth = buttonWidth.coerceAtLeast(76.dp) * fontScale + paddingSmall
         val voiceGap = if (state.showFocus) 6.dp else 4.dp
-        val drumWidthWithFx = maxWidth - voiceRailWidth - voiceGap - paddingSmall - fxWidth
+        val drumSizingWidth = maxWidth - voiceRailWidth - voiceGap - paddingSmall - transportWidth
         val controls = if (!state.showFocus && state.selectedChannel in state.voiceSettings.indices) {
             remember(quickWidth, maxWidth, voiceRailWidth, keys.open) {
                 QuickPanel(quickWidth, maxWidth, voiceRailWidth + voiceGap, keys.open)
@@ -338,10 +361,11 @@ fun Machine(
         val toolbarButtonSize = toolbarHeight - paddingSmall
         val compactButtonSize = toolbarButtonSize * .9f
         val toolbarRowHeight = maxOf(compactButtonSize + paddingSmall, 48.dp * fontScale)
+        val fxRailHeight = (maxHeight - toolbarRowHeight).coerceIn(0.dp, effectRailMinHeight)
+        val fxRail = Modifier.size(transportWidth, fxRailHeight)
         val voiceRowsHeight = maxHeight - toolbarRowHeight - paddingSmall * sequencerChannelOrder.size
         val voiceRowHeight = (voiceRowsHeight / sequencerChannelOrder.size).coerceAtLeast(0.dp)
         // Keep room for the preset title on narrow displays.
-        val transportWidth = (maxWidth * .054f).coerceIn(32.dp, buttonWidth - 2.dp)
         val transportSlot = Modifier.width(transportWidth).height(compactButtonSize)
         // Fit four square faces beside the seven transport slots and the timing controls.
         var presetHeight by remember { mutableStateOf(35.dp * fontScale + 8.dp) }
@@ -405,7 +429,14 @@ fun Machine(
                         .padding(start = paddingSmall),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val waitingToPlay = state.transportRequested && !state.isPlaying
+                    val waitingToPlay = playRequested && !state.isPlaying
+                    val lifecycle = LocalLifecycleOwner.current.lifecycle
+                    val lifecycleState by lifecycle.currentStateAsState()
+                    val clicks = if (StartupDiagnostics.enabled) {
+                        remember(lifecycle) { TransportClicks(lifecycle) }
+                    } else {
+                        null
+                    }
                     IconButton(
                         icon = if (waitingToPlay) Icons.Filled.Close else Icons.Filled.PlayArrow,
                         description = if (waitingToPlay) R.string.cancel else R.string.description_play,
@@ -416,8 +447,12 @@ fun Machine(
                         selectedTint = palette.body,
                         modifier = transportSlot,
                         iconPadding = AppTheme.dimens.paddingMedium * .9f,
+                        beforeClick = clicks,
+                        enabled = lifecycleState == Lifecycle.State.RESUMED,
                         onClick = dropUnlessResumed {
-                            currentOnAction(PlayPauseAction)
+                            val attempt = clicks?.attempt
+                            attempt?.log("eligible")
+                            onTransport(attempt)
                         }
                     )
                     Spacer(Modifier.width(paddingSmall))
@@ -437,6 +472,7 @@ fun Machine(
                             currentOnAction(FocusAction(showLive || !state.showFocus))
                             showLive = false
                         },
+                        onPresetManager = { onClickPatch(bank) },
                         onTheme = { currentOnAction(ChangeThemeAction(it)) },
                         onSettings = {
                             configuringTiming = false
@@ -482,7 +518,7 @@ fun Machine(
                         PatternControls(
                             sequence = state.sequence,
                             expression = state.performance.expression,
-                            page = page,
+                            page = visiblePage,
                             length = visibleSteps.value,
                             playhead = playhead,
                             source = state.lfoSource,
@@ -498,17 +534,15 @@ fun Machine(
                             },
                             onPageChange = { destination ->
                                 selectedPage = destination
-                                waitingForPage = follow &&
-                                    (
-                                        playhead.step < 0 ||
-                                            playhead.step / Patch.PAGE_STEPS != destination
-                                        )
+                                waitFrom = playhead.step
+                                waitingForPage = follow && (waitFrom < 0 || waitFrom / Patch.PAGE_STEPS != destination)
                             },
                             onPageAdd = { destination ->
                                 currentOnAction(
                                     ChangeStepsAction(Steps((destination + 1) * Patch.PAGE_STEPS))
                                 )
                                 selectedPage = destination
+                                waitFrom = playhead.step
                                 waitingForPage = follow
                             },
                             onPagePaste = { currentOnAction(it) },
@@ -587,22 +621,29 @@ fun Machine(
                             }
                         }
                         Spacer(Modifier.width(paddingSmall))
-                        IconButton(
-                            icon = AppIcons.cut,
-                            caption = "CUT",
-                            description = if (state.showFocus) {
-                                R.string.description_cut_effects
-                            } else {
-                                R.string.description_panic
-                            },
-                            selected = false,
-                            unselectedBackground = palette.toolbar(0),
-                            unselectedTint = palette.buttonInk(palette.toolbar(0), palette.label),
-                            modifier = transportSlot,
-                            onClick = dropUnlessResumed {
-                                currentOnAction(if (state.showFocus) CutEffectsAction else PanicAction)
-                            }
-                        )
+                        if (state.showFocus) {
+                            IconButton(
+                                icon = AppIcons.cut,
+                                caption = "CUT",
+                                description = R.string.description_cut_effects,
+                                selected = false,
+                                unselectedBackground = palette.toolbar(0),
+                                unselectedTint = palette.buttonInk(palette.toolbar(0), palette.label),
+                                modifier = transportSlot,
+                                onClick = dropUnlessResumed { currentOnAction(CutEffectsAction) }
+                            )
+                        } else {
+                            val followLabel = stringResource(R.string.follow)
+                            TextButton(
+                                text = followLabel,
+                                selected = follow,
+                                enabled = state.settingsReady,
+                                enabledBackground = if (follow) palette.voiceSelected else palette.toolbar(3),
+                                modifier = transportSlot.semantics { contentDescription = followLabel },
+                                content = { FollowGlyph(follow) },
+                                onClick = { currentOnAction(ChangeSettingsAction(BooleanSetting.FOLLOW, !follow)) }
+                            )
+                        }
                         Spacer(Modifier.width(paddingSmall))
                     }
                 }
@@ -612,6 +653,7 @@ fun Machine(
                     selected = effectsPanel == "LFO",
                     onClick = {
                         if (!state.showFocus) currentOnAction(FocusAction(true))
+                        effectFromSequencer = false
                         effectsPanel = if (effectsPanel == "LFO") null else "LFO"
                     },
                     modifier = transportSlot
@@ -637,38 +679,30 @@ fun Machine(
                     pulse = if (capture != RecordMode.OFF) playhead else null
                 )
                 Spacer(Modifier.width(paddingSmall))
-                if (state.showFocus) {
-                    val fxLabel = stringResource(if (fxVisible) R.string.hide_fx_buttons else R.string.show_fx_buttons)
-                    FocusTheme {
-                        TextButton(
-                            text = "FX",
-                            buttonGroup = 3,
-                            selected = fxVisible,
-                            enabled = state.settingsReady,
-                            modifier = transportSlot.semantics { contentDescription = fxLabel },
-                            onClick = {
-                                if (editingEffect) effectsPanel = null
-                                currentOnAction(ChangeSettingsAction(BooleanSetting.FOCUS_FX_VISIBLE, !fxVisible))
-                            }
-                        )
-                    }
-                } else {
-                    val followLabel = stringResource(R.string.follow)
+                val fxLabel = stringResource(if (fxShown) R.string.hide_fx_buttons else R.string.show_fx_buttons)
+                FocusTheme {
                     TextButton(
-                        text = followLabel,
-                        selected = follow,
+                        text = "FX",
+                        buttonGroup = 3,
+                        selected = fxShown,
                         enabled = state.settingsReady,
-                        uppercase = false,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = sequencerFont),
-                        enabledBackground = if (follow) palette.voiceSelected else palette.toolbar(3),
-                        modifier = transportSlot.semantics { contentDescription = followLabel },
-                        content = { _ -> FollowGlyph(follow) },
-                        onClick = { currentOnAction(ChangeSettingsAction(BooleanSetting.FOLLOW, !follow)) }
+                        modifier = transportSlot.semantics { contentDescription = fxLabel },
+                        onClick = { fxShown = !fxShown }
                     )
                 }
             }
             if (showLive) return@machineBody
-            Row {
+            // Observe the first touch without consuming the gesture meant for the effect control.
+            val dismissFx = if (fxShown && editingEffect) {
+                Modifier.pointerInput(Unit) {
+                    awaitPointerEventScope { awaitFirstDown(false, PointerEventPass.Initial) }
+                    fxShown = false
+                }
+            } else {
+                Modifier
+            }
+            Row(dismissFx) {
+                val railTiming = FollowTrace.work?.rail?.start()
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
@@ -800,6 +834,8 @@ fun Machine(
                                                     released = true
                                                     if (changed) {
                                                         selectedPage = preview.page
+                                                        waitFrom = playhead.step
+                                                        waitingForPage = follow
                                                         currentOnAction(
                                                             TrackLengthAction(
                                                                 index,
@@ -841,57 +877,84 @@ fun Machine(
                         )
                     }
                 }
+                railTiming?.end()
                 Spacer(Modifier.width(voiceGap))
                 Box(modifier = Modifier.weight(1f)) {
                     val focusVisible = state.showFocus && state.selectedChannel != Channel.NONE_ID
                     val sequenceId = state.sequenceId
-                    StepSequencer(
-                        covered = focusVisible,
-                        sequenceId = sequenceId,
-                        sequence = state.sequence,
-                        sequenceLength = visibleSteps,
-                        committedSteps = state.steps,
-                        mutedChannels = state.mutedChannels,
-                        laneLengths = remember(state.performance.tracks, state.steps) {
-                            LaneLengths.from(state.performance.tracks, state.steps)
-                        },
-                        staticHighlight = staticHighlight,
-                        wheel = wheel,
-                        page = page,
-                        playhead = if (gridVisible) playhead else null,
-                        controls = controls,
-                        expression = state.performance.expression,
-                        editor = editor,
-                        clipboardReady = state.clipboardReady,
-                        keys = if (focusVisible) null else keys,
-                        keyboardTarget = if (keys.open) manualTarget else state.keyboardTarget,
-                        onKeyboardTap = if (keys.open) {
-                            { channel, step, erase ->
-                                when {
-                                    capture != RecordMode.OFF -> currentOnAction(SelectChannelAction(channel))
-                                    erase -> currentOnAction(KeyboardStepAction(ArmedStep(channel, step), emptyList()))
-                                    else -> currentOnAction(ArmStepAction(channel, step))
+                    SequencerPage(visiblePage, sequenceId, visibleSteps) { page, editor ->
+                        val currentEditor by rememberUpdatedState(editor)
+                        LaunchedEffect(playhead, follow, lastPage, state.lfoSource) {
+                            if (!follow || lastPage == 0) return@LaunchedEffect
+                            // Hold the page during an edit, even across a loop wrap.
+                            playhead.followPages(lastPage) {
+                                val edit = currentEditor
+                                waitingForPage ||
+                                    wheel?.held == true ||
+                                    edit.pressed != null ||
+                                    edit.editingStep != null
+                            }.collect { playing ->
+                                if (playing >= 0 && !waitingForPage && playing != selectedPage) {
+                                    if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.SELECT, playing)
+                                    selectedPage = playing
                                 }
                             }
-                        } else {
-                            null
-                        },
-                        onArmStep = { channel, step, copyStep ->
-                            currentOnAction(ArmStepAction(channel, step, copyStep))
-                        },
-                        onCopyStep = { channel, step -> currentOnAction(CopyStepAction(channel, step)) },
-                        onPasteStep = { channel, step -> currentOnAction(PasteStepAction(channel, step)) },
-                        onGainDrag = { channel, step, delta, first ->
-                            currentOnAction(StepGainDragAction(channel, step, delta, first))
-                        },
-                        onStepNoteChange = { channel, step, delta ->
-                            currentOnAction(StepNoteAction(channel, step, delta))
-                        },
-                        modifier = Modifier.padding(top = 4.dp, end = quickHandleWidth + quickHandleGap, bottom = 2.dp),
-                        onSequenceChange = { sequence, cell ->
-                            currentOnAction(ChangeSequenceAction.Paint(sequenceId, sequence, cell))
                         }
-                    )
+                        StepSequencer(
+                            covered = focusVisible,
+                            sequenceId = sequenceId,
+                            sequence = state.sequence,
+                            sequenceLength = visibleSteps,
+                            committedSteps = state.steps,
+                            mutedChannels = state.mutedChannels,
+                            laneLengths = remember(state.performance.tracks, state.steps) {
+                                LaneLengths.from(state.performance.tracks, state.steps)
+                            },
+                            staticHighlight = staticHighlight,
+                            wheel = wheel,
+                            page = page,
+                            playhead = if (gridVisible) playhead else null,
+                            controls = controls,
+                            expression = state.performance.expression,
+                            editor = editor,
+                            clipboardReady = state.clipboardReady,
+                            keys = if (focusVisible) null else keys,
+                            keyboardTarget = if (keys.open) manualTarget else state.keyboardTarget,
+                            onKeyboardTap = if (keys.open) {
+                                { channel, step, erase ->
+                                    when {
+                                        capture != RecordMode.OFF -> currentOnAction(SelectChannelAction(channel))
+                                        erase -> currentOnAction(
+                                            KeyboardStepAction(ArmedStep(channel, step), emptyList())
+                                        )
+                                        else -> currentOnAction(ArmStepAction(channel, step))
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onArmStep = { channel, step, copyStep ->
+                                currentOnAction(ArmStepAction(channel, step, copyStep))
+                            },
+                            onCopyStep = { channel, step -> currentOnAction(CopyStepAction(channel, step)) },
+                            onPasteStep = { channel, step -> currentOnAction(PasteStepAction(channel, step)) },
+                            onGainDrag = { channel, step, delta, first ->
+                                currentOnAction(StepGainDragAction(channel, step, delta, first))
+                            },
+                            onStepNoteChange = { channel, step, delta ->
+                                currentOnAction(StepNoteAction(channel, step, delta))
+                            },
+                            modifier = Modifier.padding(
+                                top = 4.dp,
+                                end = quickHandleWidth + quickHandleGap,
+                                bottom = 2.dp
+                            ),
+                            onSequenceChange = { sequence, cell ->
+                                currentOnAction(ChangeSequenceAction.Paint(sequenceId, sequence, cell))
+                            }
+                        )
+                        if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.RETURNED, page)
+                    }
                     if (controls != null) {
                         QuickControls(
                             state,
@@ -899,10 +962,7 @@ fun Machine(
                             keys,
                             quickMemory,
                             onAction,
-                            onEffect = { effect ->
-                                currentOnAction(FocusAction(true))
-                                effectsPanel = effect.panel
-                            },
+                            onEffect = { openSequencerEffect(it.panel) },
                             modifier = Modifier.padding(top = 4.dp)
                         )
                     }
@@ -927,7 +987,7 @@ fun Machine(
                                 }
                             } else if (activeEffect != null) {
                                 key(state.lfoSource, state.selectedChannel, activeEffect) {
-                                    EffectsPanel(
+                                    FocusEffectsPanel(
                                         effect = FocusEffect.entries.first { it.panel == activeEffect },
                                         voice = state.selectedChannel,
                                         state = state,
@@ -946,7 +1006,7 @@ fun Machine(
                                     Modifier.weight(1f).padding(top = paddingSmall),
                                     menuHeight = voiceRowHeight,
                                     page = bassPage.coerceAtLeast(0),
-                                    source = state.lfoSource,
+                                    patchGeneration = state.patchGeneration,
                                     onPageChange = { bassPage = it }
                                 )
                             } else if (state.selectedChannel == 7) {
@@ -958,6 +1018,7 @@ fun Machine(
                                     steps = state.steps.value,
                                     menuHeight = voiceRowHeight,
                                     page = synthPage,
+                                    patchGeneration = state.patchGeneration,
                                     onPageChange = { synthPage = it }
                                 )
                             } else {
@@ -965,7 +1026,7 @@ fun Machine(
                                     DrumControls(
                                         state,
                                         onAction,
-                                        widthWithFx = drumWidthWithFx,
+                                        sizingWidth = drumSizingWidth,
                                         modifier = Modifier.weight(1f).padding(top = paddingSmall)
                                     )
                                 }
@@ -974,19 +1035,39 @@ fun Machine(
                     }
                     if (activeWheel != null) LaneLengthReadout(activeWheel, wheelText)
                 }
-                if (state.showFocus && fxVisible) {
-                    FocusTheme {
-                        SequenceControls(
-                            modifier = Modifier.padding(start = paddingSmall).width(fxWidth),
-                            effectsPanel = effectsPanel,
-                            bypassedEffects = state.bypassedEffects,
-                            onBypassChange = { effect, bypass ->
-                                currentOnAction(SetEffectBypassAction(effect, bypass))
-                            },
-                            onEffectsPanel = { effect ->
-                                effectsPanel = if (effectsPanel == effect) null else effect
-                            }
+                if (fxShown) {
+                    Popup(
+                        alignment = Alignment.TopEnd,
+                        onDismissRequest = { fxShown = false },
+                        properties = PopupProperties(
+                            focusable = !editingEffect,
+                            dismissOnClickOutside = !editingEffect
                         )
+                    ) {
+                        FocusTheme {
+                            SequenceControls(
+                                modifier = fxRail.background(palette.body),
+                                effectsPanel = effectsPanel,
+                                bypassedEffects = state.bypassedEffects,
+                                onBypassChange = { effect, bypass ->
+                                    currentOnAction(SetEffectBypassAction(effect, bypass))
+                                },
+                                onEffectsPanel = { effect ->
+                                    when {
+                                        !state.showFocus -> openSequencerEffect(effect)
+                                        effectsPanel != effect -> effectsPanel = effect
+                                        else -> {
+                                            fxShown = false
+                                            if (effectFromSequencer) {
+                                                currentOnAction(FocusAction(false))
+                                            } else {
+                                                effectsPanel = null
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1019,7 +1100,8 @@ fun Machine(
             onChange = { randomize -> currentOnAction(VoiceSoundAction(voiceMenu, randomize)) }
         )
         showResetConfirmation -> ConfirmChoice(
-            text = patchConfirmation(state.settings, reset = true),
+            text = resetConfirmation(state.settings),
+            centered = true,
             option1Text = stringResource(R.string.yes),
             option2Text = stringResource(R.string.no),
             onDismiss = { showResetConfirmation = false },
@@ -1030,7 +1112,7 @@ fun Machine(
             onOption2 = { showResetConfirmation = false }
         )
         showRandomizeConfirmation -> ConfirmChoice(
-            text = patchConfirmation(state.settings, reset = false),
+            text = randomizeConfirmation(state.settings),
             option1Text = stringResource(R.string.yes),
             option2Text = stringResource(R.string.no),
             onDismiss = { showRandomizeConfirmation = false },
@@ -1086,11 +1168,39 @@ internal enum class ChannelName { KICK, SNARE, CLAP, TOM, COWB, HIHAT, BASS, POL
 
 internal val voiceButtonShape = RoundedCornerShape(6.dp)
 
+// Leaving the grid for LIVE disposes both the editor and its Follow collector.
+@Composable
+private fun SequencerPage(
+    visiblePage: State<Int>,
+    sequenceId: Int,
+    steps: Steps,
+    content: @Composable (Int, StepEditorState) -> Unit
+) {
+    val page = visiblePage.value
+    val editor = remember(sequenceId, page, steps) {
+        if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.GRID, page)
+        val timer = FollowTrace.work?.editor?.start()
+        StepEditorState().also { timer?.end() }
+    }
+    content(page, editor)
+}
+
 internal fun SequencerPalette.voiceButtonFill(selected: Boolean, muted: Boolean, group: Int = 0): Color =
     if (muted) MutedChannel else button(group, selected)
 
 internal fun Modifier.voiceButtonFrame(palette: SequencerPalette): Modifier =
     clip(voiceButtonShape).border(1.dp, palette.voiceOutline, voiceButtonShape)
+
+private class TransportClicks(
+    private val lifecycle: Lifecycle
+) : () -> Unit {
+    var attempt: StartupDiagnostics.PlayAttempt? = null
+        private set
+
+    override fun invoke() {
+        attempt = StartupDiagnostics.PlayAttempt().also { it.log("click lifecycle=${lifecycle.currentState}") }
+    }
+}
 
 @Composable
 private fun FocusEditor(alpha: Float, content: @Composable RowScope.() -> Unit) {
@@ -1131,6 +1241,13 @@ internal fun RecordButton(
     ) {
         Box(
             modifier = modifier.clip(MaterialTheme.shapes.small)
+                .then(
+                    if (voice == null) {
+                        Modifier
+                    } else {
+                        Modifier.border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
+                    }
+                )
                 .background(
                     when {
                         voice == null -> palette.toolbar(2)
@@ -1167,7 +1284,9 @@ internal fun RecordButton(
                     }
                 )
             } else {
-                Spacer(Modifier.size(12.dp).background(MaterialTheme.colorScheme.onSurface, CircleShape))
+                Box(Modifier.padding(2.dp)) {
+                    LiveSwitchLabel("REC", recording, if (recording) Color.Black else null)
+                }
             }
         }
     }
@@ -1301,6 +1420,7 @@ private fun SequencerMenu(
     doubleTapTogglesFocus: Boolean,
     onVoiceSettings: (() -> Unit)?,
     onEdit: () -> Unit,
+    onPresetManager: () -> Unit,
     onTheme: (ThemeChoice) -> Unit,
     onSettings: () -> Unit,
     onExport: () -> Unit,
@@ -1411,6 +1531,7 @@ private fun SequencerMenu(
                         lineHeight = 18.sp
                     )
                     val icon = when (label) {
+                        R.string.preset_manager -> Icons.Filled.Menu
                         R.string.menu_settings -> Icons.Filled.SettingsIcon
                         R.string.menu_themes -> null
                         R.string.export_wave_file -> AppIcons.fileDownload
@@ -1432,28 +1553,38 @@ private fun SequencerMenu(
                     }
                 }
             }
-            Shortcut(if (editing) R.string.description_exit_focus else R.string.description_focus, true, onEdit)
-            val undoLabel = when (history?.kind) {
-                EditKind.CONTROL -> R.string.undo_control
-                EditKind.STEP -> R.string.undo_step
-                EditKind.NOTE -> R.string.undo_note
-                EditKind.RECORDING -> R.string.undo_recording
-                EditKind.RESET -> R.string.undo_reset
-                EditKind.RANDOMIZE -> R.string.undo_randomize
-                null -> R.string.menu_undo
-            }
-            Row(Modifier.width(180.dp).background(palette.voice), verticalAlignment = Alignment.CenterVertically) {
-                fun restore(redo: Boolean) {
-                    open = false
-                    onRestore(redo)
-                }
-                HistoryButton(undoLabel, history?.redo == false, { restore(false) }, Modifier.weight(1f))
-                Spacer(Modifier.width(1.dp).height(18.dp).background(palette.voiceOutline))
-                HistoryButton(R.string.menu_redo, history?.redo == true, { restore(true) }, Modifier.width(48.dp))
-            }
-            Shortcut(R.string.menu_settings, false, onSettings)
             Row {
                 Column {
+                    val editLabel = if (editing) R.string.description_exit_focus else R.string.description_focus
+                    Shortcut(editLabel, false, onEdit)
+                    Shortcut(R.string.preset_manager, true, onPresetManager)
+                    val undoLabel = when (history?.kind) {
+                        EditKind.CONTROL -> R.string.undo_control
+                        EditKind.STEP -> R.string.undo_step
+                        EditKind.NOTE -> R.string.undo_note
+                        EditKind.RECORDING -> R.string.undo_recording
+                        EditKind.RESET -> R.string.undo_reset
+                        EditKind.RANDOMIZE -> R.string.undo_randomize
+                        null -> R.string.menu_undo
+                    }
+                    Row(
+                        Modifier.width(180.dp).background(palette.voice),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        fun restore(redo: Boolean) {
+                            open = false
+                            onRestore(redo)
+                        }
+                        HistoryButton(undoLabel, history?.redo == false, { restore(false) }, Modifier.weight(1f))
+                        Spacer(Modifier.width(1.dp).height(18.dp).background(palette.voiceOutline))
+                        HistoryButton(
+                            R.string.menu_redo,
+                            history?.redo == true,
+                            { restore(true) },
+                            Modifier.width(48.dp)
+                        )
+                    }
+                    Shortcut(R.string.menu_settings, false, onSettings)
                     Shortcut(R.string.menu_themes, true, { themes = !themes })
                     Shortcut(R.string.export_wave_file, false, onExport)
                     Shortcut(R.string.menu_randomize, true, onRandomize)

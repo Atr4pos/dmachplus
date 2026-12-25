@@ -149,7 +149,9 @@ class PatchRepository internal constructor(
         emitAll(patchDao().getPresetEntries())
     }
         .distinctUntilChanged()
-        .map { rows -> rows.map { PresetEntry(it.title, it.bank, it.swing, it.tempo, it.steps) } }
+        .map { rows ->
+            rows.map { PresetEntry(it.title, it.bank, it.swing, Tempo.bounded(it.tempo).value, it.steps) }
+        }
 
     internal fun presetInfoWithSource(): Flow<Pair<PresetInfo, Long>> = unsavedPatch
         .filterNotNull()
@@ -377,7 +379,7 @@ class PatchRepository internal constructor(
                         ).let { if (it.size == 7) it + defaultSynthChannel() else it }
                     ).map { it.withPlateauSend(it.plateauSend).withCurrentControlLayout(tempo) }.toPersistentList(),
                 selectedChannel = selected.takeIf { it in 0 until Patch.CHANNELS } ?: 0,
-                tempo = Tempo(tempo),
+                tempo = Tempo.bounded(tempo),
                 swing = Swing(swing.coerceIn(0, 50)),
                 steps = Steps(steps),
                 bank = bank,

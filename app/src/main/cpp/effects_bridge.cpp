@@ -57,6 +57,7 @@ struct TailActivity {
 
     bool needsProcessing(const float* left, const float* right, int count) {
         if (fullyBypassed()) return false;
+        if (awake) return true;
         if (hasSignal(left, right, count, 1.e-12f)) {
             awake = true;
             quietSamples = 0;
@@ -64,11 +65,16 @@ struct TailActivity {
         return awake;
     }
 
-    void observe(const float* left, const float* right, int count, float rate) {
+    void observe(float* const* input, const float* left, const float* right, int count, float rate) {
         // Raw wet output, independent of return gain. Four seconds exceeds the
         // supported delay/predelay gaps, so silence between echoes is not a tail end.
         if (hasSignal(left, right, count, 1.e-6f)) quietSamples = 0;
-        else quietSamples += count;
+        else {
+            // Both processors leave the input intact and write to scratch.
+            // A new dry strike resets the counter before counting this quiet block.
+            if (quietSamples && hasSignal(input[0], input[1], count, 1.e-12f)) quietSamples = 0;
+            quietSamples += count;
+        }
         // The pending clear will put this tail to sleep and reset it once.
         if (!clearPending && quietSamples >= rate * 4.f) awake = false;
     }
@@ -232,7 +238,7 @@ t_int* perform(t_int* w) {
         if (runDelay) {
             DMACH_TIME_STAGE(Delay);
             e->delay.processReplacing(dIn, dOut, n);
-            e->delayActivity.observe(dOutL, dOutR, n, e->rate);
+            e->delayActivity.observe(dIn, dOutL, dOutR, n, e->rate);
             if (!e->delayActivity.awake) e->delay.snapFiltersOnWake();
         } else {
             std::fill_n(dOutL, n, 0.f);
@@ -241,7 +247,7 @@ t_int* perform(t_int* w) {
         if (runReverb) {
             DMACH_TIME_STAGE(Reverb);
             e->reverb.process(rIn, rOut, n);
-            e->reverbActivity.observe(rOutL, rOutR, n, e->rate);
+            e->reverbActivity.observe(rIn, rOutL, rOutR, n, e->rate);
             // Once the quiet tail sleeps, discard stale history and snap on wake.
             if (!e->reverbActivity.awake) e->reverb.reset();
         } else {

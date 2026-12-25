@@ -203,26 +203,107 @@ DataCallbackResult AudioStreamAAudio::callOnAudioReady(AAudioStream *stream,''')
 #else
     DataCallbackResult result = fireDataCallback(audioData, numFrames);
 #endif''')
-    # Use the same processing body for the instrumented entry point. Only the
-    # lock acquisition is wrapped. No additional lock or callback logging.
+    # DMach: settled filter controls can supply a whole block of identical inputs.
+    # Compare representations (including signed zero) and keep Pd's vector result
+    # even for nested expressions. Never reuse results across blocks.
+    expr = "cpp/libpd/pure-data/src/x_vexp_fun.c"
+    marker = b"/*\n * ex_pow -- the power of"
+    replace(expr, marker, b'''static int dmach_uniform(const struct ex_ex *arg, int n)
+{
+        if (n < 2 || (arg->ex_type != ET_VEC && arg->ex_type != ET_VI))
+                return 0;
+        const t_float *v = arg->ex_vec;
+        return v[0] == v[1] && !memcmp(v, v + 1, (n - 1) * sizeof(*v));
+}
+
+static void dmach_fill(struct ex_ex *out, int n, t_float value)
+{
+        if (out->ex_type != ET_VEC) {
+                out->ex_type = ET_VEC;
+                out->ex_vec = (t_float *)fts_malloc(sizeof(t_float) * n);
+        }
+        ex_mkvector(out->ex_vec, value, n);
+}
+
+''' + marker)
+    for fn in ("exp", "sin", "cos"):
+        call = f"        FUNC_EVAL_UNARY(left, {fn}, (double), optr, 1);".encode()
+        replace(expr, call, f'''        if (dmach_uniform(left, e->exp_vsize)) {{
+                dmach_fill(optr, e->exp_vsize, (t_float){fn}((double)left->ex_vec[0]));
+                return;
+        }}
+'''.encode() + call)
+    power = b"        FUNC_EVAL(left, right, pow, (double), (double), optr, 1);"
+    replace(expr, power, b'''        if (optr->ex_type != ET_VI) {
+                if (right->ex_type == ET_FLT && dmach_uniform(left, e->exp_vsize)) {
+                        dmach_fill(optr, e->exp_vsize,
+                            (t_float)pow((double)left->ex_vec[0], (double)right->ex_flt));
+                        return;
+                }
+                if (left->ex_type == ET_INT && dmach_uniform(right, e->exp_vsize)) {
+                        dmach_fill(optr, e->exp_vsize,
+                            (t_float)pow((double)(t_float)left->ex_int, (double)right->ex_vec[0]));
+                        return;
+                }
+        }
+''' + power)
+    # Attribute a sparse sample of actual graph calls to their owning Pd class.
+    ugen = "cpp/libpd/pure-data/src/d_ugen.c"
+    replace(ugen, b"void dsp_add(t_perfroutine f, int n, ...)", b'''#ifdef DMACH_AUDIO_TRACE
+#define DMACH_UGEN_PROFILE
+#include "../../../DspProfile.h"
+#endif
+void dsp_add(t_perfroutine f, int n, ...)''')
+    slot = b"    THIS->u_dspchain[THIS->u_dspchainsize-1] = (t_int)f;"
+    replace(ugen, slot, slot + b'''
+#ifdef DMACH_AUDIO_TRACE
+    if ((size_t)(THIS->u_dspchainsize-1) < sizeof(dmachTags))
+        dmachTags[THIS->u_dspchainsize-1] = dmachOwner;
+#endif''')
+    dispatch = b'    mess1(&u->u_obj->ob_pd, gensym("dsp"), insig);'
+    replace(ugen, dispatch, b'''#ifdef DMACH_AUDIO_TRACE
+    unsigned char previousOwner = dmachOwner;
+    dmachOwner = dmachKind(class_getname(class));
+#endif
+''' + dispatch + b'''
+#ifdef DMACH_AUDIO_TRACE
+    dmachOwner = previousOwner;
+#endif''')
+    loop = b"        for (ip = THIS->u_dspchain; ip; ) ip = (*(t_perfroutine)(*ip))(ip);"
+    replace(ugen, loop, b'''#ifdef DMACH_AUDIO_TRACE
+        int64_t start = dmachRender ? dmachNow() : 0;
+        if (dmachRender && dmachRender->sample && dmachRender->sample->tick-- == 0)
+            dmachSampleTick(THIS->u_dspchain, THIS->u_dspchainsize, dmachRender->sample);
+        else
+#endif
+''' + loop + b'''
+#ifdef DMACH_AUDIO_TRACE
+        if (dmachRender) dmachRender->graphNs += dmachNow() - start;
+#endif''')
+    # Install and clear the render context inside the existing Pd lock.
     pd = "cpp/libpd/libpd_wrapper/z_libpd.c"
     replace(pd, b"#define PROCESS(_x, _y)", b'''#ifdef DMACH_AUDIO_TRACE
 #include <time.h>
-static void dmachTimedLock(int64_t *wait) {
+#include "../../DspProfile.h"
+extern void dmachSetRender(DmachRender *);
+static void dmachTimedLock(int64_t *wait, DmachRender *render) {
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
     sys_lock();
     clock_gettime(CLOCK_MONOTONIC, &b);
     *wait += (b.tv_sec - a.tv_sec) * 1000000000LL + b.tv_nsec - a.tv_nsec;
+    dmachSetRender(render);
 }
 #endif
-#define PROCESS(_x, _y) DMACH_PROCESS(_x, _y, sys_lock())
-#define DMACH_PROCESS(_x, _y, acquire)''')
+#define PROCESS(_x, _y) DMACH_PROCESS(_x, _y, sys_lock(), sys_unlock())
+#define DMACH_PROCESS(_x, _y, acquire, release)''')
     pointers = b"  t_sample *p0, *p1; " + bytes([92, 10])
     replace(pd, pointers + b"  sys_lock();", pointers + b"  acquire;")
+    unlock = b"  sys_unlock(); " + bytes([92, 10]) + b"  return 0;\n\nint libpd_process_short("
+    replace(pd, unlock, unlock.replace(b"sys_unlock()", b"release"))
     replace(pd, b"int libpd_process_float(", b'''#ifdef DMACH_AUDIO_TRACE
-int dmachProcessTimed(int ticks, const float *inBuffer, float *outBuffer, int64_t *wait) {
-    DMACH_PROCESS(,,dmachTimedLock(wait))
+int dmachProcessTimed(int ticks, const float *inBuffer, float *outBuffer, int64_t *wait, DmachRender *render) {
+    DMACH_PROCESS(,,dmachTimedLock(wait, render), (dmachSetRender(NULL), sys_unlock()))
 }
 #endif
 
@@ -251,7 +332,8 @@ int libpd_process_float(''')
     files[soundfile] = files[soundfile][:begin] + b'\n#include "LiveWriter.h"\n\n' + files[soundfile][end:]
     files["cpp/libpd/pure-data/src/LiveWriter.h"] = (overlay / "LiveWriter.h").read_bytes()
     for name in ("Kortholt.cpp", "Kortholt.h", "PureDataSource.cpp", "PureDataSource.h",
-                 "jni_bridge.cpp", "WaveRender.h", "PresetBatch.h", "CallbackTrace.h"):
+                 "jni_bridge.cpp", "WaveRender.h", "PresetBatch.h", "CallbackTrace.h", "CallbackBenchmark.h",
+                 "DspProfile.h"):
         files["cpp/" + name] = (overlay / name).read_bytes()
     files["java/net/simno/kortholt/KortholtPlayer.kt"] = (overlay / "KortholtPlayer.kt").read_bytes()
 

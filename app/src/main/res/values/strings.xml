@@ -3,6 +3,9 @@
 
     <string name="app_name">DMach+</string>
     <string name="notification_outdated">Playback notification may be out of date.</string>
+    <string name="play_focus_denied">Audio focus denied. Tap Play to retry.</string>
+    <string name="play_service_unavailable">Playback service unavailable. Tap Play to retry.</string>
+    <string name="play_audio_unavailable">Audio could not start. Tap Play to retry.</string>
     <string name="notification_dismiss">Dismiss</string>
     <string name="choose_startup_preset">No active preset or User/init. Choose a preset to open.</string>
 
@@ -56,20 +59,19 @@
     <string name="cancel">Cancel</string>
     <string name="yes">Yes</string>
     <string name="no">No</string>
-    <string name="confirm_reset_patch">Reset %1$s? The current preset name stays the same.</string>
+    <string name="confirm_reset_patch">Do you wanna reset everything back the the default values?\nThe current preset name stays the same.</string>
     <string name="confirm_randomize_patch">Randomize %1$s?</string>
     <string name="scope_sequence">the pattern</string>
-    <string name="scope_sound">instrument sounds, lane lengths, mixer volumes, pad assignments, ratchet rates, RACH and RND switches</string>
     <string name="reset_hidden_hits">Resetting lane lengths can bring hidden hits back into playback even with Sequencer Reset off.</string>
     <string name="scope_random_sound">drum and BASS sounds</string>
     <string name="scope_pan">pan positions</string>
-    <string name="scope_effects">effects, LFOs and sends</string>
     <string name="overwrite">Overwrite</string>
     <string name="delete_patch">Delete “%1$s” from %2$s?</string>
     <string name="overwrite_patch">“%1$s” already exists in %2$s. Overwrite it?</string>
     <string name="preset_pending_load">After saving, load “%1$s” from %2$s</string>
     <string name="preset_save_destination">Save to %1$s</string>
 
+    <string name="sound_save">Save sound</string>
     <string name="patch_save">Save patch</string>
     <string name="preset_export_short">Export</string>
     <string name="preset_import_short">Import</string>
@@ -98,7 +100,7 @@
     <string name="export_tail_limit">The 60-second tail limit may have cut off the sound.</string>
     <string name="export_length">Length</string>
     <string name="export_stems">Stems</string>
-    <string name="export_stems_format">ZIP · 48 kHz stereo WAVs\n8 dry tracks and shared FX (32-bit float) plus the 24-bit master</string>
+    <string name="export_stems_format">ZIP - 48Khz Stereo (32bit PCM Float)\n8 dry tracks + Shared FX track / Master Track (24bit)</string>
     <string name="export_normal_format">44.1 kHz / 16-bit Stereo</string>
     <string name="export_max_format">48 kHz / 24-bit Stereo</string>
     <string name="export_render_failed">Export failed. Check free space and try again.</string>

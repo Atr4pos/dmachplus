@@ -1,6 +1,8 @@
 package atrapos.dmach.machine.ui
 
+import android.content.ContentResolver
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Build
 import android.os.FileObserver
@@ -11,7 +13,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import atrapos.dmach.playback.LiveTakeStatus
 import atrapos.dmach.playback.streamingWaveBytes
 import com.google.common.truth.Truth.assertThat
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -23,6 +28,9 @@ import net.simno.kortholt.Kortholt
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
@@ -185,19 +193,61 @@ class LiveRecorderTests {
         assertThat(state.get<String>("finishedTake")).isNull()
     }
 
+    private class Destination(
+        private val failWrite: Boolean = false,
+        private val failClose: Boolean = false
+    ) : ByteArrayOutputStream() {
+        var closes = 0
+
+        override fun write(bytes: ByteArray, offset: Int, length: Int) {
+            if (failWrite) throw IOException("write failed")
+            super.write(bytes, offset, length)
+        }
+
+        override fun close() {
+            closes++
+            super.close()
+            if (failClose) throw IOException("close failed")
+        }
+    }
+
     @Test
     fun unavailableDestinationKeepsTheRestoredTakeForRetry() {
+        val uri = Uri.parse("content://dmach.test/take.wav")
+        val resolver = mock<ContentResolver>()
+        val wrapper = object : ContextWrapper(context) {
+            override fun getContentResolver() = resolver
+        }
+        val writeFailure = Destination(failWrite = true)
+        val closeFailure = Destination(failClose = true)
+        val success = Destination()
+        whenever(resolver.openOutputStream(uri, "wt"))
+            .thenThrow(FileNotFoundException("open failed"))
+            .thenReturn(writeFailure, closeFailure, success)
         val source = File.createTempFile("DMach-Live-", ".wav", context.cacheDir)
         try {
             val payload = liveWave()
             source.writeBytes(payload)
             val state = SavedStateHandle(mapOf("finishedTake" to source.name))
-            val recorder = LiveRecorder(context, mock(), state)
-            recorder.save(Uri.fromFile(context.cacheDir))
+            val recorder = LiveRecorder(wrapper, mock(), state)
+            for (output in listOf(null, writeFailure, closeFailure)) {
+                recorder.save(uri)
+                awaitSave(recorder)
+                assertThat(recorder.error).isNull()
+                assertThat(recorder.saveFailed).isTrue()
+                assertThat(recorder.take).isEqualTo(source)
+                assertThat(source.readBytes()).isEqualTo(payload)
+                if (output != null) assertThat(output.closes).isEqualTo(1)
+            }
+            assertThat(closeFailure.toByteArray()).isEqualTo(payload)
+            recorder.save(uri)
             awaitSave(recorder)
-            assertThat(recorder.error).isNull()
-            assertThat(recorder.saveFailed).isTrue()
-            assertThat(source.readBytes()).isEqualTo(payload)
+            verify(resolver, times(4)).openOutputStream(uri, "wt")
+            assertThat(success.closes).isEqualTo(1)
+            assertThat(success.toByteArray()).isEqualTo(payload)
+            assertThat(recorder.saveFailed).isFalse()
+            assertThat(recorder.take).isNull()
+            assertThat(source.exists()).isFalse()
         } finally {
             source.delete()
         }

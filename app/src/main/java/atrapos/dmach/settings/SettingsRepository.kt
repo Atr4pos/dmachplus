@@ -35,12 +35,13 @@ class SettingsRepository(
     val fourNoteSynth = preferences.data.map { it.usesFourNotes() }
 
     val settings: Flow<Settings> = preferences.data.map { data ->
+        val lightMode = data[BooleanSetting.LIGHT_MODE.key] == true
         Settings(
-            lightMode = data[BooleanSetting.LIGHT_MODE.key] == true,
+            lightMode = lightMode,
             follow = data[BooleanSetting.FOLLOW.key] != false,
             focusFxVisible = data[BooleanSetting.FOCUS_FX_VISIBLE.key] != false,
-            theme = data[THEME]?.let { ThemeChoice.fromName(it) }
-                ?: if (data[LEGACY_HILLTOP] == true) ThemeChoice.HILLTOP else ThemeChoice.STARLIGHT,
+            theme = data[THEME]?.let { ThemeChoice.fromName(it, lightMode) }
+                ?: if (data[LEGACY_HILLTOP] == true) ThemeChoice.HILLTOP else ThemeChoice.defaultFor(lightMode),
             ignoreAudioFocus = data.ignoresFocus(),
             sequenceEnabled = data[BooleanSetting.SEQUENCE_ENABLED.key] != false,
             soundEnabled = data[BooleanSetting.SOUND_ENABLED.key] != false,

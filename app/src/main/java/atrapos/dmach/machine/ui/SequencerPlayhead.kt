@@ -17,11 +17,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import atrapos.dmach.BuildConfig
 import atrapos.dmach.data.Patch.Companion.CHANNELS
 import atrapos.dmach.data.Patch.Companion.PAGE_STEPS
 import atrapos.dmach.data.Patch.Companion.STEPS
 import atrapos.dmach.playback.NativeSequencer
+import atrapos.dmach.util.FollowTrace
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 
 internal const val PAGE_HELD = -2
@@ -55,6 +58,7 @@ internal class GridFlashes {
     }
 
     fun frame(lanes: Long, tick: Long, now: Long, fadeMs: Float) {
+        val timing = FollowTrace.work?.fades?.start()
         val fresh = tick != lastTick
         if (fresh) {
             lastTick = tick
@@ -67,6 +71,7 @@ internal class GridFlashes {
             }
         }
         var pending = active
+        val columnsVisited = if (timing != null) pending.countOneBits() else 0
         while (pending != 0L) {
             val step = pending.countTrailingZeroBits()
             pending = pending and (pending - 1)
@@ -93,6 +98,7 @@ internal class GridFlashes {
             columns[step].longValue = packed
             if (packed == 0L) active = active and (1L shl step).inv()
         }
+        timing?.end(columnsVisited)
     }
 }
 
@@ -109,6 +115,23 @@ class SequencerPlayhead {
 
     internal var triggeredLanes by mutableIntStateOf(0)
     internal val ratchetGlow = Array(CHANNELS) { mutableFloatStateOf(0f) }
+
+    // A one-step final page can fall entirely between two UI samples.
+    internal suspend fun awaitPage(page: Int, fromStep: Int, length: Int) {
+        val target = page * PAGE_STEPS
+        var previous = fromStep
+        snapshotFlow { step }.first { next ->
+            val before = previous
+            previous = next
+            when {
+                next !in 0 until length -> false
+                next / PAGE_STEPS == page -> true
+                before !in 0 until length -> false
+                next < before -> target > before || target <= next
+                else -> target > before && target <= next
+            }
+        }
+    }
 
     // Stop reading the clock during a gesture. Closing the editor samples the current page once.
     internal fun followPages(lastPage: Int, editing: () -> Boolean) = snapshotFlow {
@@ -174,7 +197,7 @@ fun rememberSequencerPlayhead(
     val playhead = remember { SequencerPlayhead() }
     val showLive by rememberUpdatedState(live)
     val showGrid by rememberUpdatedState(gridVisible && !live && !staticHighlight)
-    val showLanes by rememberUpdatedState(live || (gridVisible && staticHighlight))
+    val showLanes by rememberUpdatedState(live || gridVisible)
     val showGlow by rememberUpdatedState(live || capture)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     // The grid adds a soft tail to this primary fade. Live retains its original envelope.
@@ -190,7 +213,7 @@ fun rememberSequencerPlayhead(
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 try {
                     while (isActive) {
-                        withFrameNanos {
+                        withFrameNanos { frameNs ->
                             val next = if (showLive) detailed else basic
                             if (next !== snapshot) {
                                 snapshot.copyInto(next, endIndex = 2)
@@ -216,6 +239,7 @@ fun rememberSequencerPlayhead(
                             val newTick = snapshot[1] != tickMillis
                             tickMillis = snapshot[1]
                             playhead.step = step
+                            if (BuildConfig.DEBUG && step >= 0) FollowTrace.active?.playhead(step / PAGE_STEPS, frameNs)
                             playhead.previewGlow = if (snapshot === basic && step >= 0) {
                                 previewFlash(age, snapshot[2], newTick)
                             } else {

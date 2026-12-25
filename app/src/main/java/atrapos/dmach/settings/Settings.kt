@@ -14,7 +14,10 @@ enum class ThemeChoice {
     REGATTA;
 
     companion object {
-        fun fromName(name: String): ThemeChoice = entries.firstOrNull { it.name == name } ?: STARLIGHT
+        fun defaultFor(lightMode: Boolean): ThemeChoice = if (lightMode) COPPER_COVE else AFTERGLOW
+
+        fun fromName(name: String, lightMode: Boolean): ThemeChoice =
+            entries.firstOrNull { it.name == name } ?: defaultFor(lightMode)
     }
 }
 
@@ -27,9 +30,9 @@ data class Settings(
     val fourNoteSynth: Boolean = false,
     val randomizeConfirmed: Boolean = false,
     val follow: Boolean = true,
-    val theme: ThemeChoice = ThemeChoice.STARLIGHT,
     val focusFxVisible: Boolean = true,
-    val lightMode: Boolean = false
+    val lightMode: Boolean = false,
+    val theme: ThemeChoice = ThemeChoice.defaultFor(lightMode)
 ) {
     val isAnyEnabled: Boolean = sequenceEnabled || soundEnabled || panEnabled
 

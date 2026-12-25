@@ -39,6 +39,7 @@ import atrapos.dmach.settings.BooleanSetting
 import atrapos.dmach.settings.Settings
 import atrapos.dmach.settings.SettingsRepository
 import atrapos.dmach.settings.ThemeChoice
+import atrapos.dmach.util.StartupDiagnostics
 import com.google.common.truth.Truth.assertThat
 import java.io.File
 import kotlinx.collections.immutable.persistentSetOf
@@ -835,7 +836,7 @@ class MachineProcessorTests {
                 emit(false)
             }
         )
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         val failed = withTimeout(5000) { machineProcessor(flowOf(PlaybackAction)).toList() }
         assertThat(failed).containsExactly(PlaybackResult(false))
         assertThat(starts).isEqualTo(2)
@@ -859,7 +860,7 @@ class MachineProcessorTests {
                 emit(false)
             }
         )
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         assertThat(machineProcessor(flowOf(PlaybackAction)).toList()).containsExactly(
             PlaybackResult(true),
             PlaybackResult(false, transportRequested = true)
@@ -872,33 +873,33 @@ class MachineProcessorTests {
     fun rejectedStopKeepsTheNextTapAStop(): Unit = runBlocking {
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         processAction(PlaybackAction)
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         clearInvocations(playbackController)
         val rejected = PlaybackController.StopRejected(IllegalStateException("Pd"))
         doThrow(rejected).doAnswer { Unit }.whenever(playbackController).stopPlayback()
-        assertThat(machineProcessor(flowOf(PlayPauseAction)).toList())
+        assertThat(machineProcessor(flowOf(machineProcessor.toggleTransport())).toList())
             .containsExactly(PlaybackResult(true), ErrorResult(rejected)).inOrder()
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(false))
         verify(playbackController, times(2)).stopPlayback()
-        verify(playbackController, never()).startPlayback()
+        verify(playbackController, never()).startPlayback(any())
     }
 
     @Test
     fun failedPlaybackTurnsOffPlayAndAnOldSignalCannotStopTheRetry(): Unit = runBlocking {
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         processAction(PlaybackAction)
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(true))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(true))
         val token = Any()
         whenever(playbackController.consumePlaybackFailure(token)).thenReturn(true, false)
         assertThat(processAction(FailedPlaybackAction(token))).isEqualTo(PlaybackResult(false))
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(true))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(true))
         assertThat(machineProcessor(flowOf(FailedPlaybackAction(token))).toList()).isEmpty()
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(false))
     }
 
     @Test
     fun playbackRequiresAnExplicitTransportRequest() = runBlocking {
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         whenever(audioFocus.audioFocus)
             .doReturn(flowOf(false, true))
 
@@ -907,12 +908,12 @@ class MachineProcessorTests {
         assertThat(actual).isEqualTo(expected)
 
         verify(playbackController, times(1)).stopPlayback()
-        verify(playbackController, times(1)).startPlayback()
+        verify(playbackController, times(1)).startPlayback(any())
     }
 
     @Test
     fun transientLossMutesAndResumesMonitoringButStopLeavesTailsAudible(): Unit = runBlocking {
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true, false, true))
         assertThat(processActions(PlaybackAction, resultSize = 3))
             .containsExactly(
@@ -924,21 +925,21 @@ class MachineProcessorTests {
 
         val order = inOrder(pureData, playbackController)
         order.verify(pureData).monitorFocus(true)
-        order.verify(playbackController).startPlayback()
+        order.verify(playbackController).startPlayback(any())
         order.verify(pureData).monitorFocus(false)
         order.verify(playbackController).stopPlayback()
         order.verify(pureData).monitorFocus(true)
-        order.verify(playbackController).startPlayback()
+        order.verify(playbackController).startPlayback(any())
 
         clearInvocations(pureData, playbackController)
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(false))
         verify(playbackController).stopPlayback()
         verify(pureData, never()).monitorFocus(false)
     }
 
     @Test
     fun playAfterPermanentLossRestoresMonitoringOnTheNewGrant(): Unit = runBlocking {
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         whenever(audioFocus.transportRequestEnded()).thenReturn(true)
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true, false))
         assertThat(processActions(PlaybackAction, resultSize = 2))
@@ -946,13 +947,30 @@ class MachineProcessorTests {
         verify(pureData).monitorFocus(false)
         clearInvocations(pureData, playbackController)
 
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false, transportRequested = true))
-        verify(playbackController, never()).startPlayback()
+        assertThat(processAction(machineProcessor.toggleTransport()))
+            .isEqualTo(PlaybackResult(false, transportRequested = true))
+        verify(playbackController, never()).startPlayback(any())
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         assertThat(processAction(PlaybackAction)).isEqualTo(PlaybackResult(true))
         val order = inOrder(pureData, playbackController)
         order.verify(pureData).monitorFocus(true)
-        order.verify(playbackController).startPlayback()
+        order.verify(playbackController).startPlayback(any())
+    }
+
+    @Test
+    fun cancelledPlayTraceCannotFollowTheNextFocusGrant(): Unit = runBlocking {
+        val first = StartupDiagnostics.PlayAttempt()
+        val stop = StartupDiagnostics.PlayAttempt()
+        val retry = StartupDiagnostics.PlayAttempt()
+        val waiting = PlaybackResult(false, transportRequested = true)
+        assertThat(processAction(machineProcessor.toggleTransport(first))).isEqualTo(waiting)
+        assertThat(processAction(machineProcessor.toggleTransport(stop))).isEqualTo(PlaybackResult(false))
+        assertThat(processAction(machineProcessor.toggleTransport(retry))).isEqualTo(waiting)
+        whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
+        assertThat(processAction(PlaybackAction)).isEqualTo(PlaybackResult(true))
+        verify(playbackController, never()).startPlayback(org.mockito.kotlin.argThat { attempt === first })
+        verify(playbackController, never()).startPlayback(org.mockito.kotlin.argThat { attempt === stop })
+        verify(playbackController).startPlayback(org.mockito.kotlin.argThat { attempt === retry })
     }
 
     @Test
@@ -960,36 +978,37 @@ class MachineProcessorTests {
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         processAction(PlaybackAction)
         whenever(audioFocus.isOutdated(true)).thenReturn(true)
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(false, transportRequested = true))
-        verify(playbackController, never()).startPlayback()
+        assertThat(processAction(machineProcessor.toggleTransport()))
+            .isEqualTo(PlaybackResult(false, transportRequested = true))
+        verify(playbackController, never()).startPlayback(any())
 
         whenever(audioFocus.isOutdated(true)).thenReturn(false)
         assertThat(processAction(PlaybackAction)).isEqualTo(PlaybackResult(true))
-        verify(playbackController).startPlayback()
+        verify(playbackController).startPlayback(any())
     }
 
     @Test
     fun failedPanicRestartPublishesStopAndLetsPlayRetry(): Unit = runBlocking {
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         processAction(PlaybackAction)
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(true))
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(true))
         val error = PlaybackController.PanicRestartException(IllegalStateException("Stream unavailable"))
         doThrow(error).whenever(playbackController).panic()
 
         assertThat(processActions(PanicAction, resultSize = 2))
             .containsExactly(PlaybackResult(false), ErrorResult(error)).inOrder()
-        assertThat(processAction(PlayPauseAction)).isEqualTo(PlaybackResult(true))
-        verify(playbackController, times(2)).startPlayback()
+        assertThat(processAction(machineProcessor.toggleTransport())).isEqualTo(PlaybackResult(true))
+        verify(playbackController, times(2)).startPlayback(any())
     }
 
     @Test
     fun stopWinsWhileFocusIsStartingPlayback(): Unit = runBlocking {
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         val starting = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var running = false
-        whenever(playbackController.startPlayback()).doSuspendableAnswer {
+        whenever(playbackController.startPlayback(any())).doSuspendableAnswer {
             starting.complete(Unit)
             release.await()
             running = true
@@ -999,7 +1018,7 @@ class MachineProcessorTests {
         val actions = flow<Action> {
             emit(PlaybackAction)
             starting.await()
-            emit(PlayPauseAction)
+            emit(machineProcessor.toggleTransport())
             emit(DebugAction(false))
         }
         val results = withTimeout(5000) {
@@ -1007,31 +1026,63 @@ class MachineProcessorTests {
         }
         assertThat(running).isFalse()
         assertThat(results.filterIsInstance<PlaybackResult>())
-            .containsExactly(PlaybackResult(true), PlaybackResult(false)).inOrder()
+            .containsExactly(PlaybackResult(false, transportRequested = true), PlaybackResult(false)).inOrder()
     }
 
     @Test
     fun repeatedTapsTogglePendingPlayBeforeAnotherRender() = runBlocking {
-        val actual = processActions(PlayPauseAction, PlayPauseAction, PlayPauseAction)
+        val actions = List(3) { machineProcessor.toggleTransport() }
+        val actual = processActions(*actions.toTypedArray())
         val pending = PlaybackResult(false, transportRequested = true)
-        val expected = listOf(pending, PlaybackResult(false), pending)
+        val expected = listOf(PlaybackResult(false), PlaybackResult(false), pending)
         assertThat(actual).isEqualTo(expected)
 
-        verify(audioFocus, times(2)).requestAudioFocus()
+        verify(audioFocus).requestAudioFocus()
         verify(playbackController, times(1)).stopPlayback()
+    }
+
+    @Test
+    fun focusDenialExplainsRejectionAndClearsOnRetry(): Unit = runBlocking {
+        processAction(machineProcessor.toggleTransport())
+        whenever(audioFocus.audioFocus).thenReturn(flowOf(false))
+        whenever(audioFocus.transportRequestEnded()).thenReturn(true)
+        whenever(audioFocus.denied()).thenReturn(true)
+        assertThat(processAction(PlaybackAction)).isEqualTo(PlaybackResult(false))
+        assertThat(machineProcessor.playRejection.value).isEqualTo(MachineProcessor.PlayRejection.FOCUS)
+        assertThat(machineProcessor.requestedPlay.value).isNull()
+        processAction(machineProcessor.toggleTransport())
+        assertThat(machineProcessor.playRejection.value).isNull()
+        verify(playbackController, never()).startPlayback(any())
+    }
+
+    @Test
+    fun delayedStartOnlyConfirmsTheCurrentRequest(): Unit = runBlocking {
+        whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
+        processAction(PlaybackAction)
+        val click = machineProcessor.toggleTransport()
+        val target = checkNotNull(click.target)
+        assertThat(machineProcessor.requestedPlay.value).isSameInstanceAs(target)
+        target.waiting = true
+        assertThat(processAction(click)).isEqualTo(PlaybackResult(false, transportRequested = true))
+        target.waiting = false
+        assertThat(processAction(PlaybackStartedAction(target))).isEqualTo(PlaybackResult(true))
+        processAction(machineProcessor.toggleTransport())
+        assertThat(machineProcessor.requestedPlay.value).isNull()
+        assertThat(machineProcessor(flowOf(PlaybackStartedAction(target))).toList()).isEmpty()
     }
 
     @Test
     fun failedFocusGrantAndImmediateRetryRestoreStoppedTarget(): Unit = runBlocking {
         var state = MachineStateReducer(ViewState(), processAction(LoadAction))
         state = MachineStateReducer(state, processAction(ArmStepAction(7, 5)))
-        state = MachineStateReducer(state, processAction(PlayPauseAction))
+        state = MachineStateReducer(state, processAction(machineProcessor.toggleTransport()))
         assertThat(state.keyboardTarget).isNull()
         whenever(audioFocus.audioFocus).thenReturn(flowOf(true))
         val failure = IllegalStateException("Stream failed")
-        doThrow(failure).doThrow(failure).doAnswer { Unit }.whenever(playbackController).startPlayback()
+        doThrow(failure).doThrow(failure).doAnswer { Unit }.whenever(playbackController).startPlayback(any())
 
-        for (action in listOf(PlaybackAction, PlayPauseAction)) {
+        repeat(2) { index ->
+            val action = if (index == 0) PlaybackAction else machineProcessor.toggleTransport()
             val results = processActions(action, resultSize = 2)
             assertThat(results).containsExactly(PlaybackResult(false), ErrorResult(failure)).inOrder()
             state = MachineStateReducer(state, results.first())
@@ -1039,9 +1090,9 @@ class MachineProcessorTests {
             assertThat(state.transportRequested).isFalse()
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(7, 5))
         }
-        assertThat(processActions(PlayPauseAction, PlayPauseAction))
+        assertThat(List(2) { processAction(machineProcessor.toggleTransport()) })
             .containsExactly(PlaybackResult(true), PlaybackResult(false)).inOrder()
-        verify(playbackController, times(3)).startPlayback()
+        verify(playbackController, times(3)).startPlayback(any())
     }
 
     @Test
@@ -1062,7 +1113,7 @@ class MachineProcessorTests {
         order.verify(pureData).suspendSynth(false)
         order.verify(pureData).drumHit(0, DrumHitGesture.PRESS.command)
         order.verify(pureData).drumHit(0, DrumHitGesture.RELEASE.command)
-        verify(playbackController, never()).startPlayback()
+        verify(playbackController, never()).startPlayback(any())
     }
 
     @Test
@@ -1075,7 +1126,7 @@ class MachineProcessorTests {
         order.verify(pureData).monitorFocus(true)
         order.verify(pureData).suspendSynth(false)
         order.verify(pureData).bassTouches(positions)
-        verify(playbackController, never()).startPlayback()
+        verify(playbackController, never()).startPlayback(any())
     }
 
     @Test
@@ -1224,7 +1275,7 @@ class MachineProcessorTests {
     fun keyboardFocusDoesNotStartTransport() = runBlocking {
         whenever(audioFocus.audioFocus).doReturn(flowOf(true))
         assertThat(processAction(PlaybackAction)).isEqualTo(PlaybackResult(false))
-        verify(playbackController, times(0)).startPlayback()
+        verify(playbackController, times(0)).startPlayback(any())
         verify(pureData).suspendSynth(false)
     }
 
@@ -1254,7 +1305,7 @@ class MachineProcessorTests {
     @Test
     fun keyboardEditsTheSelectedStepDuringPlaybackAndKeepsItAfterErase() = runBlocking<Unit> {
         processAction(LoadAction)
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         val target = ArmedStep(7, 5)
         val state = MachineStateReducer(ViewState(), processAction(ArmStepAction(7, 5)))
         suspend fun enter(vararg notes: Int) =
@@ -1329,9 +1380,9 @@ class MachineProcessorTests {
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(channel, 5))
             state = MachineStateReducer(state, processAction(ArmStepAction(0, 3)))
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(channel, 5))
-            state = MachineStateReducer(state, processAction(PlayPauseAction))
+            state = MachineStateReducer(state, processAction(machineProcessor.toggleTransport()))
             assertThat(state.keyboardTarget).isNull()
-            state = MachineStateReducer(state, processAction(PlayPauseAction))
+            state = MachineStateReducer(state, processAction(machineProcessor.toggleTransport()))
             assertThat(state.keyboardTarget).isEqualTo(ArmedStep(channel, 5))
         }
         state = MachineStateReducer(state, processAction(LoadAction))
@@ -1352,7 +1403,7 @@ class MachineProcessorTests {
                 )
             }
             processAction(ArmStepAction(channel, 5))
-            processAction(PlayPauseAction)
+            processAction(machineProcessor.toggleTransport())
             val before = repository.unsavedPatch()
             if (channel == 6) {
                 machineProcessor(flowOf(LiveNotesAction(6, listOf(60), attack = true))).toList()
@@ -1367,7 +1418,7 @@ class MachineProcessorTests {
             val after = repository.unsavedPatch()
             assertThat(after.performance.expression).isEqualTo(before.performance.expression)
             assertThat(after.sequence).isEqualTo(before.sequence)
-            processAction(PlayPauseAction)
+            processAction(machineProcessor.toggleTransport())
         }
         verify(pureData, never()).recordLiveNotes(eq(6), anyList(), anyList(), any())
         verify(pureData, never()).recordLiveNotes(eq(7), anyList(), anyList(), any())
@@ -1382,7 +1433,7 @@ class MachineProcessorTests {
                 patch.copy(sequence = patch.sequence.set(index, patch.sequence[index] or Patch.sequenceMask(channel)))
             }
             processAction(ArmStepAction(channel, 5))
-            processAction(PlayPauseAction)
+            processAction(machineProcessor.toggleTransport())
             val before = repository.unsavedPatch().performance.expression.pitchedNotes(channel, 5)
             if (channel == 6) {
                 whenever(pureData.recordLiveNotes(6, listOf(60), listOf(60), false)).doReturn(listOf(9, 60))
@@ -1396,7 +1447,7 @@ class MachineProcessorTests {
             val expression = repository.unsavedPatch().performance.expression
             assertThat(expression.pitchedNotes(channel, 5)).isEqualTo(before)
             assertThat(expression.pitchedNotes(channel, 9)).containsExactly(60)
-            processAction(PlayPauseAction)
+            processAction(machineProcessor.toggleTransport())
         }
     }
 
@@ -1580,7 +1631,7 @@ class MachineProcessorTests {
     @Test
     fun themeChangesUseTheSettingsPathAndKeepTheDraft(): Unit = runBlocking {
         val before = repository.activePatchWithSource().first().first
-        assertThat(ViewState().settings.theme).isEqualTo(ThemeChoice.STARLIGHT)
+        assertThat(ViewState().settings.theme).isEqualTo(ThemeChoice.AFTERGLOW)
         for (theme in listOf(ThemeChoice.HILLTOP, ThemeChoice.SHORE, ThemeChoice.STARLIGHT)) {
             processAction(ChangeThemeAction(theme))
             verify(settingsRepository).updateTheme(theme)
@@ -1812,7 +1863,7 @@ class MachineProcessorTests {
     @Test
     fun dragWhileRecordingPreservesSiblingHitsAndMute(): Unit = runBlocking {
         processAction(LoadAction)
-        processAction(PlayPauseAction)
+        processAction(machineProcessor.toggleTransport())
         // The Android compile classpath omits host JVM management interfaces.
         val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
         val counter = Class.forName("com.sun.management.ThreadMXBean").getMethod("getCurrentThreadAllocatedBytes")
@@ -1920,7 +1971,7 @@ class MachineProcessorTests {
         assertThat(repository.unsavedPatch()).isEqualTo(
             original.copy(selectedChannel = 6, mutedChannels = persistentSetOf(4))
         )
-        verify(playbackController, times(0)).startPlayback()
+        verify(playbackController, times(0)).startPlayback(any())
         verify(playbackController, times(0)).stopPlayback()
     }
 

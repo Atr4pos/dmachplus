@@ -22,6 +22,7 @@ import atrapos.dmach.playback.RenderService
 import atrapos.dmach.playback.StreamErrorSource
 import atrapos.dmach.playback.patternFrames
 import atrapos.dmach.playback.requireExportRate
+import atrapos.dmach.util.StartupDiagnostics
 import com.getkeepsafe.relinker.ReLinker
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
@@ -104,10 +105,14 @@ internal class KortholtPlayer(
                     dir.mkdirs()
                     val zip = File.createTempFile("temp", ".zip", dir)
                     try {
-                        zip.outputStream().use { output -> input.copyTo(output) }
-                        ZipFile(zip).use { archive ->
-                            check(archive.getFileHeader(patchName) != null)
-                            archive.extractAll(dir.absolutePath)
+                        StartupDiagnostics.timed("patch.zip.copy") {
+                            zip.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        StartupDiagnostics.timed("patch.zip.extract") {
+                            ZipFile(zip).use { archive ->
+                                check(archive.getFileHeader(patchName) != null)
+                                archive.extractAll(dir.absolutePath)
+                            }
                         }
                     } finally {
                         zip.delete()
@@ -137,7 +142,9 @@ internal class KortholtPlayer(
                                 taps.mapIndexed { i, tap -> "#X connect $tap 0 ${i + 2};" }.joinToString("\n") + "\n"
                         )
                     }
-                    val handle = pdBase.openFile(patchFile.name, dir.absolutePath)
+                    val handle = StartupDiagnostics.timed("patch.pd.open") {
+                        pdBase.openFile(patchFile.name, dir.absolutePath)
+                    }
                     if (handle != 0L && handle != NOT_SET) patchHandle.set(handle)
                     drainDiagnostics()
                     check(handle != 0L && handle != NOT_SET)
@@ -236,13 +243,20 @@ internal class KortholtPlayer(
 
     override fun sendBang(receiver: String) {
         if (!initialized || patchHandle.get() == NOT_SET) return
-        if (BuildConfig.DEBUG && receiver == "play") nativeMarkPlay()
+        if (BuildConfig.DEBUG && receiver == "play") {
+            nativeMarkPlay()
+            if (StartupDiagnostics.enabled) StartupDiagnostics.markedPlay()
+        }
         check(pdBase.sendBang(receiver) == 0) { "Pd bang failed for $receiver" }
     }
 
     override fun timing(phase: Int, page: Int): String =
         if (BuildConfig.DEBUG && initialized) nativeTiming(phase, page) else ""
 
+    override fun callbackBenchmark(begin: Boolean): String? =
+        if (BuildConfig.DEBUG && initialized) nativeCallbackBenchmark(begin) else null
+
+    private external fun nativeCallbackBenchmark(begin: Boolean): String
     private external fun nativeTiming(phase: Int, page: Int): String
     private external fun nativeMarkPlay()
 

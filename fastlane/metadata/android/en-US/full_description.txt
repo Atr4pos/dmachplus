@@ -1,0 +1,5 @@
+Build a rhythm with synthesized drums, add bass and chords, and set a different loop length for each track. Shape individual sounds in Focus mode or use Quick Controls while the pattern plays.
+
+Play along on the pads in LIVE mode, record a performance, and export a mix or individual tracks as WAV files.
+
+DMach+ works offline without an account. It grew from Simon Norberg’s DMach.

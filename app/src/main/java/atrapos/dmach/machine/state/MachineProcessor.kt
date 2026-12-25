@@ -18,6 +18,7 @@ import atrapos.dmach.data.withPan
 import atrapos.dmach.data.withSelectedSetting
 import atrapos.dmach.db.PatchRepository
 import atrapos.dmach.playback.AudioFocus
+import atrapos.dmach.playback.PlayTarget
 import atrapos.dmach.playback.PlaybackController
 import atrapos.dmach.playback.PureData
 import atrapos.dmach.playback.RenderedWave
@@ -94,7 +95,42 @@ class MachineProcessor(
     private val pendingInstruments = mutableSetOf<Int>()
 
     @Volatile
-    private var transportRequested = false
+    private var currentPlay: PlayTarget? = null
+    private val transportRequested get() = currentPlay != null
+    private val playAttempt get() = currentPlay?.attempt
+    internal val requestedPlay = MutableStateFlow<PlayTarget?>(null)
+    internal enum class PlayRejection { FOCUS, SERVICE, AUDIO }
+    internal val playRejection = MutableStateFlow<PlayRejection?>(null)
+    internal val deferredStarts get() = playbackController.deferredStarts
+
+    // Called on the UI thread before enqueue. A queued Stop must never become a retry.
+    internal fun toggleTransport(attempt: StartupDiagnostics.PlayAttempt? = null): TransportAction {
+        playRejection.value = null
+        val previous = requestedPlay.value
+        if (previous != null) {
+            previous.cancelled = true
+            requestedPlay.compareAndSet(previous, null)
+            return TransportAction(null, attempt)
+        }
+        val target = PlayTarget(attempt)
+        requestedPlay.value = target
+        return TransportAction(target, attempt)
+    }
+
+    private fun clearPlay(rejected: Boolean = false) {
+        val previous = currentPlay ?: return
+        if (rejected && !previous.cancelled) {
+            playRejection.value = when {
+                previous.serviceRejected -> PlayRejection.SERVICE
+                audioFocus.denied() -> PlayRejection.FOCUS
+                else -> PlayRejection.AUDIO
+            }
+        }
+        previous.cancelled = true
+        requestedPlay.compareAndSet(previous, null)
+        currentPlay = null
+    }
+
     private var stopPending = false
     private var playLossCount = 0L
 
@@ -163,7 +199,7 @@ class MachineProcessor(
         actions.filter {
             it is DraftEdit ||
                 it is DraftAction ||
-                it == PlayPauseAction ||
+                it is TransportAction ||
                 it is ReleaseBassPadAction ||
                 it is BassPerformanceAction ||
                 it is SynthKeyboardAction ||
@@ -209,9 +245,20 @@ class MachineProcessor(
                         )
                         return@transform
                     }
-                    PlayPauseAction -> transportMutex.withLock {
-                        if (playbackController.consumePlaybackFailure()) transportRequested = false
-                        transportRequested = !stopPending && !transportRequested
+                    is TransportAction -> transportMutex.withLock {
+                        if (action.target?.cancelled == true) {
+                            action.attempt?.log("cancelled before dispatch")
+                            emit(PlaybackResult(false))
+                            return@withLock
+                        }
+                        playbackController.consumePlaybackFailure()
+                        action.attempt?.log(if (action.target != null) "play" else "stop target=${playAttempt?.id}")
+                        if (action.target == null) {
+                            clearPlay()
+                        } else {
+                            currentPlay = action.target
+                            if (stopPending) clearPlay()
+                        }
                         if (transportRequested) playLossCount = audioFocus.permanentLosses
                         updatePlayback(hasAudioFocus, requestFocus = transportRequested)
                     }
@@ -488,7 +535,8 @@ class MachineProcessor(
                     try {
                         playbackController.panic()
                     } catch (error: PlaybackController.PanicRestartException) {
-                        transportRequested = false
+                        playAttempt?.log("panic.failed")
+                        clearPlay()
                         emit(PlaybackResult(false))
                         throw error
                     }
@@ -517,10 +565,19 @@ class MachineProcessor(
         actions.filterIsInstance<RetryNotificationAction>().process { input ->
             input.transform { playbackController.retryNotification() }
         },
+        actions.filterIsInstance<PlaybackStartedAction>().transform { action ->
+            transportMutex.withLock {
+                val target = action.target
+                if (currentPlay === target && !target.cancelled && !target.waiting && hasAudioFocus) {
+                    emit(PlaybackResult(true))
+                }
+            }
+        },
         actions.filterIsInstance<FailedPlaybackAction>().transform { action ->
             transportMutex.withLock {
                 if (playbackController.consumePlaybackFailure(action.request) && transportRequested) {
-                    transportRequested = false
+                    playAttempt?.log("request.failed")
+                    clearPlay(rejected = true)
                     emit(PlaybackResult(false))
                 }
             }
@@ -881,7 +938,9 @@ class MachineProcessor(
                     .filter { (patch, source) ->
                         touchMutex.withLock {
                             if (source < patchRepository.fullLoadSource) return@withLock false
-                            pureData.recallPreset(patch, fourNoteSynth, hasAudioFocus)
+                            StartupDiagnostics.timed("load.preset.recall") {
+                                pureData.recallPreset(patch, fourNoteSynth, hasAudioFocus)
+                            }
                             true
                         }
                     }
@@ -968,8 +1027,9 @@ class MachineProcessor(
                 input.transform { update ->
                     transportMutex.withLock {
                         if (update.isFailure) {
+                            playAttempt?.log("focus.failed")
                             focusFailed.value = true
-                            transportRequested = false
+                            clearPlay()
                             try {
                                 touchMutex.withLock {
                                     hasAudioFocus = false
@@ -990,14 +1050,20 @@ class MachineProcessor(
                         focusFailed.value = false
                         val hasFocus = update.getOrThrow()
                         touchMutex.withLock {
-                            if (audioFocus.isOutdated(hasFocus)) return@transform
-                            if (playbackController.consumePlaybackFailure()) transportRequested = false
+                            if (audioFocus.isOutdated(hasFocus)) {
+                                playAttempt?.log("focus.stale granted=$hasFocus")
+                                return@transform
+                            }
+                            if (playbackController.consumePlaybackFailure()) clearPlay(rejected = true)
                             if (playLossCount != audioFocus.permanentLosses ||
                                 (!hasFocus && audioFocus.transportRequestEnded())
                             ) {
-                                transportRequested = false
+                                clearPlay(rejected = !hasFocus && audioFocus.denied())
                             }
                             hasAudioFocus = hasFocus
+                            playAttempt?.log(
+                                "focus grant=$hasFocus active=$transportRequested system=${audioFocus.focusState()}"
+                            )
                             applyAudioFocus(hasFocus)
                             if (hasFocus) {
                                 val waiting = pendingBass
@@ -1028,7 +1094,7 @@ class MachineProcessor(
             throw cancelled
         } catch (error: PlaybackController.StopRejected) {
             stopPending = true
-            transportRequested = false
+            clearPlay()
             emit(PlaybackResult(true))
             throw error
         } catch (cleanup: Exception) {
@@ -1041,14 +1107,19 @@ class MachineProcessor(
     private suspend fun FlowCollector<Result>.updatePlayback(hasFocus: Boolean, requestFocus: Boolean) {
         val play: Boolean
         try {
-            if (requestFocus) audioFocus.requestAudioFocus()
+            if (requestFocus) {
+                playAttempt?.log("focus.request cached=$hasFocus")
+                audioFocus.requestAudioFocus()
+            }
             // A retry can retire an interrupted request before its loss reaches this collector.
-            play = transportRequested && hasFocus && !audioFocus.isOutdated(true)
-            if (play) {
+            val target = currentPlay
+            if (target != null && !target.cancelled && hasFocus && !audioFocus.isOutdated(true)) {
                 updatePlaybackInfo()
-                playbackController.startPlayback()
-            } else if (!requestFocus) {
-                stopTransport()
+                playbackController.startPlayback(target)
+                play = !target.waiting && !target.cancelled
+            } else {
+                play = false
+                if (!requestFocus) stopTransport()
             }
         } catch (rejected: PlaybackController.StopRejected) {
             throw rejected
@@ -1056,7 +1127,8 @@ class MachineProcessor(
             throw cancelled
         } catch (error: Exception) {
             // Match the controller's rollback before the action boundary reports the error.
-            transportRequested = false
+            playAttempt?.log("transport.failed ${error.javaClass.simpleName}")
+            clearPlay(rejected = true)
             emit(PlaybackResult(false))
             throw error
         }
@@ -1121,7 +1193,8 @@ class MachineProcessor(
     private val export: (Flow<ExportAction>) -> Flow<Result> = { actions ->
         actions.transform {
             transportMutex.withLock {
-                transportRequested = false
+                playAttempt?.log("export.stop")
+                clearPlay()
                 stopTransport()
                 audioFocus.abandonAudioFocus()
                 emit(ExportResult)

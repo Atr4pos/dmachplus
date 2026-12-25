@@ -9,6 +9,8 @@
 #ifdef DMACH_AUDIO_TRACE
 #include <time.h>
 
+unsigned dmachPlayGeneration();
+
 // Bind Oboe's existing tuner before starting the stream. Its constructor resets
 // the target to two bursts, so apply the temporary reserve after that reset.
 void LatencyTuningCallback::useStream(std::shared_ptr<oboe::AudioStream> stream) {
@@ -22,6 +24,8 @@ class ReturnCallback final : public LatencyTuningCallback {
     static constexpr int64_t second = 1000000000LL;
     static constexpr int64_t burstNs = 5000000;
     int target = 0;
+    bool protectPlay = false;
+    unsigned lastPlay = 0;
     int64_t first = 0, safeSince = 0, previous = 0;
 
     static int64_t now() {
@@ -30,18 +34,39 @@ class ReturnCallback final : public LatencyTuningCallback {
         return int64_t(ts.tv_sec) * second + ts.tv_nsec;
     }
 
+    void reserve(oboe::AudioStream *stream) {
+        first = safeSince = previous = 0;
+        target = 0;
+        const int size = stream->getBufferSizeInFrames();
+        if (size == 4 * burst) {
+            target = size;
+        } else if (size > 0 && size < 4 * burst) {
+            const auto requested = stream->setBufferSizeInFrames(4 * burst);
+            if (requested && requested.value() == 4 * burst) target = requested.value();
+        }
+    }
+
 public:
-    void prepare(const std::shared_ptr<oboe::AudioStream> &stream) {
+    void prepare(const std::shared_ptr<oboe::AudioStream> &stream, bool foregroundReturn, bool play) {
         if (stream->getAudioApi() != oboe::AudioApi::AAudio ||
             stream->getDirection() != oboe::Direction::Output ||
             stream->getSampleRate() != 48000 || stream->getFramesPerBurst() != burst ||
             stream->getBufferCapacityInFrames() < 4 * burst) return;
         useStream(stream);
-        auto size = stream->setBufferSizeInFrames(4 * burst);
-        if (size && size.value() == 4 * burst) target = size.value();
+        protectPlay = play;
+        lastPlay = dmachPlayGeneration();
+        if (foregroundReturn) reserve(stream.get());
     }
 
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream *stream, void *data, int32_t frames) override {
+        // Only the callback owns the recovery timers after stream start.
+        if (protectPlay) {
+            const auto play = dmachPlayGeneration();
+            if (play != lastPlay) {
+                lastPlay = play;
+                reserve(stream);
+            }
+        }
         if (!target) return LatencyTuningCallback::onAudioReady(stream, data, frames);
         const auto start = now();
         const auto result = LatencyTuningCallback::onAudioReady(stream, data, frames);
@@ -144,7 +169,7 @@ bool Kortholt::open(std::vector<int> cpuIds,
     }
     stream->setBufferSizeInFrames(bufferSize);
 #ifdef DMACH_AUDIO_TRACE
-    if (foregroundReturn) data->prepare(stream);
+    if (foregroundReturn || bufferSize == 1920) data->prepare(stream, foregroundReturn, bufferSize == 1920);
 #endif
     started = stream->start() == oboe::Result::OK;
     return started;

@@ -64,12 +64,13 @@ fun SynthPanel(
     steps: Int = 16,
     menuHeight: Dp = 36.dp,
     page: Int = 0,
+    patchGeneration: Int = 0,
     onPageChange: (Int) -> Unit = {}
 ) {
     val synth = performance.synth
     val editor = remember(synth, onAction) { PolyEditor(synth, onAction) }
     var oscillator by rememberSaveable { mutableIntStateOf(0) }
-    SynthEditor(polyTabs, page, onPageChange, menuHeight, modifier) { selected ->
+    SynthEditor(polyTabs, page, onPageChange, menuHeight, modifier, patchGeneration) { selected ->
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             when (selected) {
                 0 -> repeat(3) { editor.Oscillator(it, Modifier.weight(1f)) }

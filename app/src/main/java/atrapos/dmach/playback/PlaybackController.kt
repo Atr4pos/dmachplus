@@ -36,6 +36,21 @@ internal interface PdInitializer {
 internal interface StreamErrorSource {
     suspend fun startStream(foregroundReturn: Boolean, errors: suspend (Int) -> Unit): Boolean
     fun timing(phase: Int, page: Int): String = "AAudio timing unavailable"
+    fun callbackBenchmark(begin: Boolean): String? = null
+}
+
+// A Stop tap can arrive while the stream mutex is busy opening audio.
+internal class PlayTarget(
+    val attempt: StartupDiagnostics.PlayAttempt? = null
+) {
+    @Volatile
+    var cancelled = false
+
+    @Volatile
+    var waiting = false
+
+    @Volatile
+    var serviceRejected = false
 }
 
 class PlaybackController(
@@ -53,8 +68,14 @@ class PlaybackController(
     private var session = Any()
 
     private class PlayRequest(
-        val session: Any
-    )
+        val session: Any,
+        val target: PlayTarget
+    ) {
+        val attempt get() = target.attempt
+    }
+
+    private val deferredStart = MutableStateFlow<PlayTarget?>(null)
+    internal val deferredStarts = deferredStart.asStateFlow()
 
     // Transport, service and stream transitions are serialized by streamMutex.
     private var playRequest: PlayRequest? = null
@@ -94,6 +115,9 @@ class PlaybackController(
 
     internal fun audioTiming(phase: Int = -1, page: Int = -1): String =
         (kortholt as? StreamErrorSource)?.timing(phase, page) ?: "AAudio timing unavailable"
+
+    internal fun callbackBenchmark(begin: Boolean): String? =
+        (kortholt as? StreamErrorSource)?.callbackBenchmark(begin)
 
     @Volatile
     var bypassedEffects = 0
@@ -156,6 +180,7 @@ class PlaybackController(
     private fun discardExpiredRequest() {
         val request = playRequest ?: return
         if (request.session === session) return
+        request.attempt?.log("session.expired")
         playRequest = null
         val sent = playSent
         playSent = false
@@ -167,17 +192,32 @@ class PlaybackController(
     }
 
     private suspend fun resumeReadyAudio(retry: Boolean = false) {
+        val attempt = playRequest?.attempt
+        attempt?.log(
+            "ready foreground=$foreground patch=${patchOpen.get()} preset=${presetStatus.value} " +
+                "stream=$streamRunning failed=${startFailed.value} sent=$playSent"
+        )
         if (!foreground || waveExporter.isExporting()) return
         // Full load, Compose and Activity resume can all wait for the same startup.
         if (startFailed.value && !retry) return
         discardExpiredRequest()
         if (!patchOpen.get() || presetStatus.value != PresetStatus.READY) return
         try {
-            if (playRequest?.session === session && !serviceRequested) startService()
+            val request = playRequest
+            if (request != null && request.session === session && !request.target.cancelled && !serviceRequested) {
+                startService()
+            }
             if (!streamRunning) startStream()
-            if (foreground && playRequest?.session === session && !playSent) {
-                pureData.startPlayback()
+            // Recheck the target after a potentially blocking stream open.
+            if (request == null || request.session !== session || request.target.cancelled) return
+            if (foreground && !playSent) {
+                StartupDiagnostics.traceBang(attempt) { pureData.startPlayback() }
                 playSent = true
+                if (request.target.waiting) {
+                    request.target.waiting = false
+                    deferredStart.value = request.target
+                }
+                attempt?.log("bang.return")
             }
         } catch (error: Exception) {
             rollbackPlayback(error)
@@ -288,20 +328,31 @@ class PlaybackController(
         }
     }
 
-    suspend fun startPlayback() {
-        val request = PlayRequest(session)
+    internal suspend fun startPlayback(target: PlayTarget = PlayTarget()) {
+        val request = PlayRequest(session, target)
+        val attempt = target.attempt
+        attempt?.log("stream.wait")
         try {
             streamMutex.withLock {
-                if (request.session !== session) return
+                if (request.session !== session) {
+                    attempt?.log("session.expired")
+                    return
+                }
                 discardExpiredRequest()
-                if (playRequest != null) return
+                if (target.cancelled) return
+                if (playRequest != null) {
+                    attempt?.log("existing request=${playRequest?.attempt?.id}")
+                    return
+                }
                 check(!startFailed.value) { "Audio restart required" }
+                check(presetStatus.value != PresetStatus.FAILED) { "Audio preset unavailable" }
                 failedPlay.value = null
                 playRequest = request
                 if (foreground) startService()
                 // Preset loading calls resumeAudio after marking the preset ready.
                 // A pending Play must leave Stop free to cancel it during startup.
                 resumeReadyAudio()
+                target.waiting = !playSent
             }
         } catch (error: Exception) {
             withContext(NonCancellable) {
@@ -314,6 +365,7 @@ class PlaybackController(
     }
 
     private suspend fun rollbackPlayback(error: Exception) {
+        playRequest?.attempt?.log("rollback ${error.javaClass.simpleName}")
         val sent = playSent
         playRequest?.takeIf { it.session === session }?.let { failedPlay.value = it }
         playRequest = null
@@ -343,6 +395,7 @@ class PlaybackController(
 
     suspend fun stopPlayback() {
         val cleanupFailure = streamMutex.withLock {
+            playRequest?.attempt?.log("stop sent=$playSent")
             playRequest = null
             playSent = false
             try {
@@ -561,6 +614,7 @@ class PlaybackController(
     // a callback can access it. Retain unresolved ownership for the next open.
     private suspend fun releaseResources() = withContext(NonCancellable) {
         pausedStreamSession = null
+        playRequest?.attempt?.log("session.release")
         playRequest = null
         playSent = false
         presetStatus.value = PresetStatus.LOADING
@@ -592,7 +646,15 @@ class PlaybackController(
     private fun startService() {
         serviceRequested = true
         submittedInfo = null
-        submitInfo()
+        playRequest?.attempt?.log("service.begin")
+        try {
+            val accepted = submitInfo()
+            playRequest?.attempt?.log("service accepted=$accepted")
+            check(accepted) { "Playback service unavailable" }
+        } catch (error: Exception) {
+            playRequest?.target?.serviceRejected = true
+            throw error
+        }
     }
 
     private fun submitInfo(): Boolean {

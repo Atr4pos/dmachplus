@@ -8,7 +8,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
@@ -42,6 +44,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -67,6 +70,8 @@ import atrapos.dmach.data.StepExpression
 import atrapos.dmach.data.Steps
 import atrapos.dmach.data.TrackSettings
 import atrapos.dmach.machine.state.ArmedStep
+import atrapos.dmach.util.FollowTrace
+import atrapos.dmach.util.FollowTrace.Work.Checkpoint
 import atrapos.dmach.util.StartupDiagnostics
 import atrapos.dmach.util.toPx
 import java.util.concurrent.atomic.AtomicBoolean
@@ -109,6 +114,7 @@ internal fun stepFaceColor(
 
 internal const val STEP_FLASH_BRIGHTNESS = .55f
 internal const val EMPTY_FLASH_BRIGHTNESS = STEP_FLASH_BRIGHTNESS * .25f
+private const val SAVED_LANE_DIM = .62f
 private const val STEP_EDIT_HOLD_MILLIS = 250L
 private const val STEP_EDIT_IDLE_MILLIS = 1000L
 
@@ -135,11 +141,11 @@ internal class TrackLengthPreview(
         private set
     private val openedAt = SystemClock.uptimeMillis()
     private var releasedAt = 0L
-    private val from = FloatArray(STEPS) { if (it < length) 0f else 1f }
+    private val from = FloatArray(STEPS) { if (it < length) 0f else SAVED_LANE_DIM }
     private val startAt = LongArray(STEPS)
 
     fun dimAmount(step: Int, now: Long): Float {
-        val target = if (step < length) 0f else 1f
+        val target = if (step < length) 0f else SAVED_LANE_DIM
         val duration = if (step < length) FADE_MS else STEP_FADE_OUT_MS
         val progress = ((now - startAt[step]) / duration.toFloat()).coerceIn(0f, 1f)
         return from[step] + (target - from[step]) * progress
@@ -201,6 +207,21 @@ internal fun stepDescription(channel: Int, step: Int, muted: Boolean, outsideLan
     if (outsideLane) append(", outside lane length")
 }
 
+// Follow revisits the same labels. Build only exposed cells and never cache actions or hit state.
+@Stable
+private class StepDescriptions(
+    private val laneLengths: LaneLengths,
+    private val mutedChannels: ImmutableSet<Int>
+) {
+    private val labels = arrayOfNulls<String>(CHANNELS * STEPS)
+
+    operator fun get(channel: Int, step: Int): String {
+        val index = channel * STEPS + step
+        return labels[index] ?: stepDescription(channel, step, channel in mutedChannels, step >= laneLengths[channel])
+            .also { labels[index] = it }
+    }
+}
+
 // PERF-19c uses the same Debug switch for the sampler and grid.
 @Composable
 internal fun staticGridHighlight(): Boolean {
@@ -226,6 +247,51 @@ internal value class LaneLengths(
             return LaneLengths(packed)
         }
     }
+}
+
+// Passive apply markers for optional work captures. A changed page forces an
+// update on these nodes without requesting layout, drawing or semantics.
+private class ApplyMarkerNode : Modifier.Node()
+
+private data class ApplyMarker(
+    val page: Int,
+    val point: Checkpoint
+) : ModifierNodeElement<ApplyMarkerNode>() {
+    override fun create(): ApplyMarkerNode {
+        FollowTrace.work?.checkpoint(point)
+        return ApplyMarkerNode()
+    }
+
+    override fun update(node: ApplyMarkerNode) {
+        FollowTrace.work?.checkpoint(point)
+    }
+}
+
+// Prepend to the caller's padding so the two root markers surround the whole chain.
+private fun Modifier.markRootStart(page: Int): Modifier {
+    if (!BuildConfig.DEBUG || FollowTrace.work == null) return this
+    return ApplyMarker(page, Checkpoint.ROOT_START).then(this)
+}
+
+private fun Modifier.markApply(page: Int, column: Int = -1): Modifier {
+    if (!BuildConfig.DEBUG || FollowTrace.work == null) return this
+    val point = when (column) {
+        -1 -> Checkpoint.ROOT
+        0 -> Checkpoint.FIRST
+        PAGE_STEPS - 1 -> Checkpoint.LAST
+        else -> return this
+    }
+    return then(ApplyMarker(page, point))
+}
+
+private class PageRememberMarker : RememberObserver {
+    override fun onRemembered() {
+        FollowTrace.work?.checkpoint(Checkpoint.REMEMBERED)
+    }
+
+    override fun onForgotten() = Unit
+
+    override fun onAbandoned() = Unit
 }
 
 @Composable
@@ -257,6 +323,13 @@ internal fun StepSequencer(
     onArmStep: (Int, Int, Boolean) -> Unit = { _, _, _ -> }
 ) {
     val palette = LocalSequencerPalette.current
+    if (BuildConfig.DEBUG) {
+        if (FollowTrace.work != null) remember(page) { PageRememberMarker() }
+        FollowTrace.active?.let { trace ->
+            trace.mark(FollowTrace.Event.COMPOSE, page)
+            SideEffect { trace.mark(FollowTrace.Event.COMMIT, page) }
+        }
+    }
     val diagnosticCompositionStart = if (StartupDiagnostics.enabled) android.os.SystemClock.uptimeMillis() else 0L
     if (StartupDiagnostics.enabled) {
         StartupDiagnostics.event("sequencer.compose.begin")
@@ -267,6 +340,8 @@ internal fun StepSequencer(
     }
     val firstDiagnosticDraw = remember { if (StartupDiagnostics.enabled) AtomicBoolean(false) else null }
     val currentExpression = rememberUpdatedState(expression)
+    val cellPage = rememberUpdatedState(page)
+    val descriptions = remember(laneLengths, mutedChannels) { StepDescriptions(laneLengths, mutedChannels) }
     val currentCallbacks = rememberUpdatedState(
         StepSequencerCallbacks(
             onSequenceChange,
@@ -307,19 +382,18 @@ internal fun StepSequencer(
     if (editor.editingStep != null) StepEditEffects(editor)
     // Hit regions tile the grid. Only the artwork is inset and grouped.
     val stepSize = Size(size.width.toFloat() / PAGE_STEPS, size.height.toFloat() / CHANNELS)
-    // The handle already has a reserved slot outside the grid. Only its travel covers keys.
     // Read the resize state from draw/semantics, never from layout or the step pointer coroutine.
-    val visible = remember(stepSize.width, density, controls) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            val travel = (controls?.visible ?: 0f) - quickHandleGap.value
-            exposedSteps(PAGE_STEPS, stepSize.width, travel * density.density)
-        }
+    val visible = remember(stepSize, density, controls, keys) {
+        visibleGridSize(stepSize, density.density, controls, keys)
     }
-    val visibleRows = remember(stepSize.height, density, keys) {
-        derivedStateOf(structuralEqualityPolicy()) {
-            val covered = ((keys?.height ?: 0f) - 2f) * density.density
-            exposedSteps(CHANNELS, stepSize.height, covered)
-        }
+    // Retired semantics actions must not dispatch through a replacement grid's callbacks.
+    // Page changes use cellPage directly so Follow can keep reusing all 128 cells.
+    val editableSteps = minOf(sequenceLength.value, committedSteps.value)
+    val actionsActive = remember(sequenceId, editableSteps, covered, visible, onKeyboardTap != null) {
+        mutableStateOf(true)
+    }
+    DisposableEffect(actionsActive) {
+        onDispose { actionsActive.value = false }
     }
     val keySize = minOf(stepSize.height - rowGap, stepSize.width * .84f).coerceAtLeast(0f)
     val radius = keySize / 2f
@@ -389,6 +463,7 @@ internal fun StepSequencer(
 
     Layout(
         modifier = modifier
+            .markRootStart(page)
             .fillMaxSize()
             .background(palette.body)
             .onSizeChanged {
@@ -401,7 +476,7 @@ internal fun StepSequencer(
                 handleStepGestures(
                     steps,
                     page,
-                    Steps(minOf(sequenceLength.value, committedSteps.value)),
+                    Steps(editableSteps),
                     stepSize,
                     editor,
                     currentExpression,
@@ -445,8 +520,10 @@ internal fun StepSequencer(
                         "sequencer.draw.end elapsedMs=${android.os.SystemClock.uptimeMillis() - drawStart}"
                     )
                 }
-            },
+            }
+            .markApply(page),
         content = {
+            if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.COLUMNS, page)
             repeat(PAGE_STEPS) { column ->
                 val step = page * PAGE_STEPS + column
                 val activeChannels = remember(playhead, step, sequenceLength, staticHighlight) {
@@ -457,57 +534,56 @@ internal fun StepSequencer(
                 }
                 val enabled = step < sequenceLength.value
                 val hits = remember(steps, step, columns[column].intValue) {
+                    // Never subscribe composition to panel or keyboard dimensions.
+                    val timing = FollowTrace.work?.let {
+                        when {
+                            !covered -> it.masks
+                            playhead == null -> it.focusMasks
+                            else -> it.revealMasks
+                        }.start()
+                    }
                     var mask = 0
                     for (channel in 0 until CHANNELS) {
                         if (steps[sequenceIndex(channel, step)] and sequenceMask(channel) != 0) {
                             mask = mask or (1 shl channel)
                         }
                     }
+                    timing?.end()
                     mask
                 }
+                val cellHits = rememberUpdatedState(hits)
                 val x = centers[column] - (column * stepSize.width).toInt()
                 Layout(
                     content = {
-                        repeat(CHANNELS) { row ->
-                            val channel = sequencerChannelOrder[row]
-                            // Dimmed hits are editable, including on muted or shortened lanes.
-                            val editable = enabled && step < committedSteps.value
-                            Spacer(
-                                Modifier.semantics {
-                                    if (covered || column >= visible.value || row >= visibleRows.value) return@semantics
-                                    contentDescription = stepDescription(
-                                        channel,
-                                        step,
-                                        channel in mutedChannels,
-                                        step >= laneLengths[channel]
-                                    )
-                                    role = Role.Checkbox
-                                    toggleableState = ToggleableState(hits and (1 shl channel) != 0)
-                                    traversalIndex = (row * PAGE_STEPS + column).toFloat()
-                                    if (editable) {
-                                        onClick {
-                                            val select = currentCallbacks.value.onKeyboardTap
-                                            if (channel >= 6 && select != null) {
-                                                select(channel, step, false)
-                                            } else {
-                                                toggleCell(sequenceIndex(channel, step) to sequenceMask(channel))
-                                            }
-                                            true
-                                        }
-                                    } else {
-                                        disabled()
-                                    }
-                                }
-                            )
-                        }
+                        StepCells(
+                            column,
+                            cellPage,
+                            cellHits,
+                            editableSteps,
+                            descriptions,
+                            covered,
+                            visible,
+                            actionsActive,
+                            currentCallbacks,
+                            toggleCell
+                        )
                     },
                     modifier = Modifier
                         .graphicsLayer()
                         .drawBehind {
-                            if (keySize <= 0f || column >= visible.value) return@drawBehind
+                            if (keySize <= 0f) return@drawBehind
+                            val grid = visible.value
+                            if (column >= grid.width) {
+                                FollowTrace.work?.coveredColumns?.hit()
+                                return@drawBehind
+                            }
                             val edit = editor.editingStep
                             val press = editor.pressed
-                            for (row in 0 until visibleRows.value) {
+                            val timing = FollowTrace.work?.let {
+                                if (edit != null || press != null) it.editBase.start() else it.base.start()
+                            }
+                            val rows = grid.height
+                            for (row in 0 until rows) {
                                 val channel = sequencerChannelOrder[row]
                                 val pressed = (edit?.second == step && edit.first == channel) ||
                                     (press?.second == step && press.first == channel) ||
@@ -515,7 +591,7 @@ internal fun StepSequencer(
                                 val dim = when {
                                     !enabled -> 1f
                                     wheel?.channel == channel -> wheelDim?.value ?: 0f
-                                    step >= laneLengths[channel] -> .62f
+                                    step >= laneLengths[channel] -> SAVED_LANE_DIM
                                     else -> 0f
                                 }
                                 val hit = enabled && hits and (1 shl channel) != 0
@@ -529,45 +605,60 @@ internal fun StepSequencer(
                                     dim
                                 )
                             }
+                            timing?.end(rows)
                         }
                         .graphicsLayer()
                         .drawBehind {
-                            if (column >= visible.value) return@drawBehind
+                            val grid = visible.value
+                            if (column >= grid.width) return@drawBehind
                             if (!enabled || playhead == null) return@drawBehind
+                            val timing = FollowTrace.work?.lights?.start()
                             val mask = activeChannels?.value ?: 0
                             val lights = if (staticHighlight) 0L else playhead.flashes.column(step)
-                            if (mask == 0 && lights == 0L) return@drawBehind
-                            for (row in 0 until visibleRows.value) {
+                            if (mask == 0 && lights == 0L) {
+                                timing?.end(0)
+                                return@drawBehind
+                            }
+                            var lit = 0
+                            val rows = grid.height
+                            for (row in 0 until rows) {
                                 val channel = sequencerChannelOrder[row]
+                                if (step >= laneLengths[channel]) continue
                                 val glow = if (staticHighlight) {
                                     if (mask and (1 shl channel) != 0) 1f else 0f
                                 } else {
                                     ((lights ushr (channel * 8)) and 255L) / 255f
                                 }
-                                if (glow > 0f && step < laneLengths[channel]) {
-                                    drawCircle(
-                                        palette.stepFlash,
-                                        keySize * LED_RADIUS,
-                                        Offset(x, (row + .5f) * stepSize.height),
-                                        alpha = glow
-                                    )
-                                }
+                                if (glow == 0f) continue
+                                if (timing != null) lit++
+                                val center = Offset(x, (row + .5f) * stepSize.height)
+                                drawCircle(palette.stepFlash, keySize * LED_RADIUS, center, alpha = glow)
+                            }
+                            timing?.end(lit)
+                            if (timing != null && rows < CHANNELS && lit == 0) {
+                                FollowTrace.work?.clippedWithoutLight?.hit()
                             }
                         }
+                        .markApply(page, column)
                 ) { lanes, limits ->
+                    val timing = FollowTrace.work?.columnMeasure?.start()
                     val height = limits.maxHeight
                     val width = limits.maxWidth
                     val targets = lanes.mapIndexed { row, lane ->
                         val laneHeight = (row + 1) * height / CHANNELS - row * height / CHANNELS
                         lane.measure(Constraints.fixed(width, laneHeight))
                     }
+                    timing?.end(targets.size)
                     layout(width, height) {
                         targets.forEachIndexed { row, target -> target.place(0, row * height / CHANNELS) }
                     }
                 }
             }
+            if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.BUILT, page)
         }
     ) { columns, constraints ->
+        if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.MEASURE, page)
+        val timing = FollowTrace.work?.gridMeasure?.start()
         // Integer layer bounds enclose the original fractional cell positions.
         val height = constraints.maxHeight
         val placeables = columns.mapIndexed { column, measurable ->
@@ -575,6 +666,8 @@ internal fun StepSequencer(
             val width = ceil(left + stepSize.width).toInt() - left.toInt()
             measurable.measure(Constraints.fixed(width, height))
         }
+        timing?.end(placeables.size)
+        if (BuildConfig.DEBUG) FollowTrace.active?.mark(FollowTrace.Event.MEASURED, page)
         layout(constraints.maxWidth, height) {
             placeables.forEachIndexed { column, placeable ->
                 placeable.place((column * stepSize.width).toInt(), 0)
@@ -592,6 +685,61 @@ internal class StepEditorState {
     var confirmation by mutableStateOf<String?>(null)
     var panelTouched by mutableStateOf(false)
     var panelRelease by mutableIntStateOf(0)
+}
+
+// Keep the physical cells stable across pages. Semantics observes the current page
+// and hit mask so labels and actions change without recomposing every Spacer.
+@Composable
+private fun StepCells(
+    column: Int,
+    page: State<Int>,
+    hits: State<Int>,
+    editableSteps: Int,
+    descriptions: StepDescriptions,
+    covered: Boolean,
+    visible: State<IntSize>,
+    actionsActive: State<Boolean>,
+    currentCallbacks: State<StepSequencerCallbacks>,
+    toggleCell: (Pair<Int, Int>) -> Unit
+) {
+    val cellTiming = FollowTrace.work?.cells?.start()
+    repeat(CHANNELS) { row ->
+        val channel = sequencerChannelOrder[row]
+        // Dimmed hits are editable, including on muted or shortened lanes.
+        Spacer(
+            Modifier.semantics {
+                val work = FollowTrace.work
+                val entry = if (work != null) System.nanoTime() else 0L
+                if (covered) return@semantics
+                val grid = visible.value
+                if (column >= grid.width || row >= grid.height) return@semantics
+                val start = if (work != null) System.nanoTime() else 0L
+                val step = page.value * PAGE_STEPS + column
+                contentDescription = descriptions[channel, step]
+                role = Role.Checkbox
+                toggleableState = ToggleableState(hits.value and (1 shl channel) != 0)
+                traversalIndex = (row * PAGE_STEPS + column).toFloat()
+                if (step < editableSteps) {
+                    onClick {
+                        if (!actionsActive.value || page.value != step / PAGE_STEPS) return@onClick false
+                        val exposed = visible.value
+                        if (column >= exposed.width || row >= exposed.height) return@onClick false
+                        val select = currentCallbacks.value.onKeyboardTap
+                        if (channel >= 6 && select != null) {
+                            select(channel, step, false)
+                        } else {
+                            toggleCell(sequenceIndex(channel, step) to sequenceMask(channel))
+                        }
+                        true
+                    }
+                } else {
+                    disabled()
+                }
+                work?.recordSemantics(entry, start)
+            }
+        )
+    }
+    cellTiming?.end()
 }
 
 private data class StepSequencerCallbacks(
@@ -873,6 +1021,22 @@ private suspend fun PointerInputScope.handleStepGestures(
 }
 
 private const val LED_RADIUS = .14f
+
+// Share a single observed value across cells. Only a change in exposed cell counts matters.
+internal fun visibleGridSize(
+    stepSize: Size,
+    density: Float,
+    controls: QuickPanel?,
+    keys: SequencerKeys?
+): State<IntSize> = derivedStateOf(structuralEqualityPolicy()) {
+    // The handle already has a reserved slot outside the grid. Only its travel covers keys.
+    val travel = (controls?.visible ?: 0f) - quickHandleGap.value
+    val keyboard = (keys?.height ?: 0f) - 2f
+    IntSize(
+        exposedSteps(PAGE_STEPS, stepSize.width, travel * density),
+        exposedSteps(CHANNELS, stepSize.height, keyboard * density)
+    )
+}
 
 internal fun exposedSteps(count: Int, pitch: Float, covered: Float): Int {
     if (pitch <= 0f) return 0

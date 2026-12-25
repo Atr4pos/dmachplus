@@ -60,6 +60,7 @@ internal fun SynthEditor(
     onPageChange: (Int) -> Unit,
     menuHeight: Dp,
     modifier: Modifier = Modifier,
+    patchGeneration: Int = 0,
     content: @Composable (Int) -> Unit
 ) {
     val selected = if (page in tabs.indices) page else 0
@@ -68,7 +69,7 @@ internal fun SynthEditor(
         verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
         SynthButtons(tabs, selected, onPageChange, Modifier.height(menuHeight.coerceAtMost(28.dp)), gap = 1.dp)
-        key(selected) { content(selected) }
+        key(selected, patchGeneration) { content(selected) }
     }
 }
 

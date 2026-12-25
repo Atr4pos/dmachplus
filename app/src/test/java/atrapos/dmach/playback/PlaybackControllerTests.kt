@@ -43,6 +43,10 @@ class PlaybackControllerTests {
     private val exporter = WaveExporter(context, kortholt)
     private val audioFocus = mock(AudioFocus::class.java)
 
+    private fun acceptingService() = mock(Context::class.java).also {
+        whenever(it.startForegroundService(any())).thenReturn(ComponentName(context, PlaybackService::class.java))
+    }
+
     @Test
     fun failedPlayDeliveryAllowsIdenticalRequestToRetry(): Unit = runBlocking {
         whenever(kortholt.startStream()).thenReturn(true)
@@ -257,7 +261,7 @@ class PlaybackControllerTests {
 
     @Test
     fun teardownContinuesPastServiceAndPdFailuresAndRetainsFailedPatchClose(): Unit = runBlocking {
-        val serviceContext = mock(Context::class.java)
+        val serviceContext = acceptingService()
         whenever(serviceContext.stopService(any())).thenThrow(IllegalStateException("service"))
         org.mockito.Mockito.doThrow(IllegalStateException("Pd")).`when`(pureData).stopPlayback()
         whenever(kortholt.startStream()).thenReturn(true)
@@ -305,7 +309,7 @@ class PlaybackControllerTests {
                 return true
             }
         }
-        val services = mock(Context::class.java)
+        val services = acceptingService()
         val controller = PlaybackController(services, player, pureData, exporter, audioFocus, this)
         val original = mock(LifecycleOwner::class.java)
         val replacement = mock(LifecycleOwner::class.java)
@@ -456,6 +460,73 @@ class PlaybackControllerTests {
     }
 
     @Test
+    fun cancellationDuringStreamOpenPreventsLateBang(): Unit = runBlocking {
+        val target = PlayTarget()
+        val controller = PlaybackController(acceptingService(), kortholt, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        controller.startPlayback(target)
+        assertThat(target.waiting).isTrue()
+        whenever(kortholt.startStream()).thenAnswer {
+            target.cancelled = true
+            true
+        }
+        ReflectionHelpers.getField<AtomicBoolean>(controller, "patchOpen").set(true)
+        controller.markPresetReady()
+        controller.resumeAudio()
+        controller.stopPlayback()
+        verify(pureData, never()).startPlayback()
+        assertThat(controller.deferredStarts.value).isNull()
+    }
+
+    @Test
+    fun deferredPlayReportsOnlyAfterBang(): Unit = runBlocking {
+        whenever(kortholt.startStream()).thenReturn(true)
+        val controller = PlaybackController(acceptingService(), kortholt, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        val target = PlayTarget()
+        controller.startPlayback(target)
+        assertThat(target.waiting).isTrue()
+        verify(pureData, never()).startPlayback()
+        ReflectionHelpers.getField<AtomicBoolean>(controller, "patchOpen").set(true)
+        controller.markPresetReady()
+        controller.resumeAudio()
+        controller.resumeAudio()
+        verify(pureData).startPlayback()
+        assertThat(controller.deferredStarts.value).isSameInstanceAs(target)
+        assertThat(target.waiting).isFalse()
+    }
+
+    @Test
+    fun rejectedServiceDoesNotStartPdAndNextPlayCanRetry(): Unit = runBlocking {
+        val services = mock(Context::class.java)
+        whenever(services.startForegroundService(any()))
+            .thenReturn(null)
+            .thenReturn(ComponentName(context, PlaybackService::class.java))
+        val controller = PlaybackController(services, kortholt, pureData, exporter, audioFocus, this)
+        val owner = mock(LifecycleOwner::class.java)
+        controller.onCreate(owner)
+        controller.onResume(owner)
+        val rejected = PlayTarget()
+        val failure = runCatching { controller.startPlayback(rejected) }.exceptionOrNull()
+        assertThat(failure?.message).isEqualTo("Playback service unavailable")
+        assertThat(rejected.serviceRejected).isTrue()
+        assertThat(controller.consumePlaybackFailure()).isTrue()
+        assertThat(controller.notificationFailed.value).isFalse()
+        whenever(kortholt.startStream()).thenReturn(true)
+        ReflectionHelpers.getField<AtomicBoolean>(controller, "patchOpen").set(true)
+        controller.markPresetReady()
+        controller.resumeAudio()
+        verify(pureData, never()).startPlayback()
+        controller.startPlayback()
+        verify(pureData).startPlayback()
+        verify(services, times(2)).startForegroundService(any())
+    }
+
+    @Test
     fun failedServiceStartupCanBeRetried(): Unit = runBlocking {
         val serviceContext = mock(Context::class.java)
         val failure = IllegalStateException("Service unavailable")
@@ -477,7 +548,7 @@ class PlaybackControllerTests {
 
     @Test
     fun failedPanicRestartStopsTheTransportAndServiceBeforeRetry(): Unit = runBlocking {
-        val serviceContext = mock(Context::class.java)
+        val serviceContext = acceptingService()
         val controller = PlaybackController(serviceContext, kortholt, pureData, exporter, audioFocus, this)
         val owner = mock(LifecycleOwner::class.java)
         whenever(kortholt.startStream()).thenReturn(true, false, false, true)
@@ -503,7 +574,7 @@ class PlaybackControllerTests {
 
     @Test
     fun replacementCannotResumePlayWhileFinalTeardownIsWaiting(): Unit = runBlocking {
-        val serviceContext = mock(Context::class.java)
+        val serviceContext = acceptingService()
         val controller = PlaybackController(serviceContext, kortholt, pureData, exporter, audioFocus, this)
         val oldOwner = mock(LifecycleOwner::class.java)
         val newOwner = mock(LifecycleOwner::class.java)
@@ -534,7 +605,7 @@ class PlaybackControllerTests {
 
     @Test
     fun stopThenPauseReleasesServiceWhilePlayIsWaitingForThePreset() = runBlocking {
-        val serviceContext = mock(Context::class.java)
+        val serviceContext = acceptingService()
         val controller = PlaybackController(serviceContext, kortholt, pureData, exporter, audioFocus, this)
         val owner = mock(LifecycleOwner::class.java)
         controller.onCreate(owner)

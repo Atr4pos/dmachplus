@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
 
 private val effectRowHeight = 48.dp
 
-private val modalEchoBeats = listOf(
+internal val modalEchoBeats = listOf(
     "", "¼", "⅓", "½", "⅔", "¾", "1", "1¼", "1⅓", "1½", "1⅔", "1¾", "2",
     "2¼", "2⅓", "2½", "2⅔", "2¾", "3", "3¼", "3⅓", "3½", "3⅔", "3¾", "4"
 )
@@ -225,25 +225,7 @@ internal fun EffectsPanel(
             labels.forEachIndexed { index, label ->
                 if (index == returnIndex) return@forEachIndexed
                 val value = values[index]
-                val display = when {
-                    !reverb && index == 2 && value >= .97f -> "${(value * 1000).roundToInt() / 10f}% base · 97% max"
-                    !reverb && index == 1 -> if (effects.delay[0] >= .5f) {
-                        val division = Effects.divisions[effects.divisionIndex()].first
-                        if (effects.delayMs(tempo) != effects.requestedDelayMs(tempo)) {
-                            "$division → ${effects.delayMs(tempo).roundToInt()} ms"
-                        } else {
-                            division
-                        }
-                    } else {
-                        "${effects.delayMs(tempo).roundToInt()} ms"
-                    }
-                    reverb && index == 3 -> "${(effects.reverbDecaySeconds() * 10).roundToInt() / 10f} s"
-                    reverb && index == 4 -> "${(value * 200).roundToInt()} ms"
-                    reverb && index == 8 -> "${(2.0.pow(4.0 * value - 2.0) * 100).roundToInt() / 100f}×"
-                    reverb && index == 9 && value == .5f -> "Triangle"
-                    reverb && index in 10..11 -> "${(20.0 * 100.0.pow(value.toDouble())).roundToInt()} Hz"
-                    else -> "${(value * 100).roundToInt()}%"
-                }
+                val display = effectReadout(effects, tempo, reverb, index, value)
                 if ((reverb && index == 12) || (!reverb && index == 0)) {
                     EffectSwitch(label, value >= .5f) { onChange(index, if (it) 1f else 0f) }
                 } else {
@@ -261,6 +243,32 @@ internal fun EffectsPanel(
             }
         }
     }
+}
+
+internal fun effectReadout(
+    effects: Effects,
+    tempo: Int,
+    reverb: Boolean,
+    index: Int,
+    value: Float
+): String = when {
+    !reverb && index == 2 && value >= .97f -> "${(value * 1000).roundToInt() / 10f}% base · 97% max"
+    !reverb && index == 1 -> if (effects.delay[0] >= .5f) {
+        val division = Effects.divisions[effects.divisionIndex()].first
+        if (effects.delayMs(tempo) != effects.requestedDelayMs(tempo)) {
+            "$division → ${effects.delayMs(tempo).roundToInt()} ms"
+        } else {
+            division
+        }
+    } else {
+        "${effects.delayMs(tempo).roundToInt()} ms"
+    }
+    reverb && index == 3 -> "${(effects.reverbDecaySeconds() * 10).roundToInt() / 10f} s"
+    reverb && index == 4 -> "${(value * 200).roundToInt()} ms"
+    reverb && index == 8 -> "${(2.0.pow(4.0 * value - 2.0) * 100).roundToInt() / 100f}×"
+    reverb && index == 9 && value == .5f -> "Triangle"
+    reverb && index in 10..11 -> "${(20.0 * 100.0.pow(value.toDouble())).roundToInt()} Hz"
+    else -> "${(value * 100).roundToInt()}%"
 }
 
 @Composable

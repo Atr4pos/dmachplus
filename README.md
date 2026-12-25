@@ -6,7 +6,7 @@ Many thanks to Simon Norberg and the developers behind the open-source component
 
 ## Contents
 
-[Download](#download-dmach--open-beta) · [Installation](#installation) · [The idea behind it](#the-idea-behind-it) · [Screenshots](#screenshots)
+[The idea behind it](#the-idea-behind-it) · [Screenshots](#screenshots) · [Download](#download-dmach---open-beta) · [Installation](#installation)
 
 **[Features](#features-included-in-dmach)**
 
@@ -17,7 +17,23 @@ Many thanks to Simon Norberg and the developers behind the open-source component
 
 [Source and credits](#source-and-credits) · [Privacy](#privacy-and-known-limitations) · [Known limitations](#known-limitations) · [Feedback and contributions](#feedback-and-contributions)
 
-## Download DMach+ — Open Beta
+## The idea behind it
+
+DMach+ puts a drum machine and a synth on the Android device you already carry. It’s lightweight, free offline and open source.
+
+We wanted something you could pick up for a quick jam or spend an evening exploring sound design and experimental sounds! The focus is creative and care free flow made especially for the touch controls of your device. Whenever sound design, experimental beats, live performance or plainly having fun, is your thing (in or out of the studio) DMach+ has you covered!
+
+Do what you wanna do whenever, wherever!
+
+## Screenshots
+
+| Sequencer | POLY Mixer | Live |
+|:---:|:---:|:---:|
+| [![Sequencer in Meteor](docs/images/meteor-sequencer.jpg)](docs/images/meteor-sequencer.jpg) | [![POLY Mixer in Meteor](docs/images/meteor-poly-mixer.jpg)](docs/images/meteor-poly-mixer.jpg) | [![Live in Meteor](docs/images/meteor-live.jpg)](docs/images/meteor-live.jpg) |
+| [![Sequencer in Oracle](docs/images/oracle-sequencer.jpg)](docs/images/oracle-sequencer.jpg) | [![POLY Mixer in Oracle](docs/images/oracle-poly-mixer.jpg)](docs/images/oracle-poly-mixer.jpg) | [![Live in Oracle](docs/images/oracle-live.jpg)](docs/images/oracle-live.jpg) |
+| [![Sequencer in Regatta Light](docs/images/regatta-light-sequencer.jpg)](docs/images/regatta-light-sequencer.jpg) | [![POLY Mixer in Regatta Light](docs/images/regatta-light-poly-mixer.jpg)](docs/images/regatta-light-poly-mixer.jpg) | [![Live in Regatta Light](docs/images/regatta-light-live.jpg)](docs/images/regatta-light-live.jpg) |
+
+## Download DMach+ - Open Beta
 
 **[Download the latest release](https://github.com/Atr4pos/dmachplus/releases/latest)**
 
@@ -36,36 +52,20 @@ Each release includes a SHA-256 checksum for file verification.
 
 DMach+ is currently in open beta. Feedback and bug reports are welcome!
 
-## The idea behind it
-
-DMach+ puts a drum machine and a synth on the Android device you already carry. It’s lightweight, free offline and open source.
-
-We wanted something you could pick up for a quick jam or spend an evening exploring sound design and experimental sounds! The focus is creative and care free flow made especially for the touch controls of your device. Whenever sound design, experimental beats, live performance or plainly having fun, is your thing (in or out of the studio) DMach+ has you covered!
-
-Do what you wanna do whenever, wherever!
-
-## Screenshots
-
-| Sequencer | POLY Mixer | Live |
-|:---:|:---:|:---:|
-| [![Sequencer in Meteor](docs/images/meteor-sequencer.jpg)](docs/images/meteor-sequencer.jpg) | [![POLY Mixer in Meteor](docs/images/meteor-poly-mixer.jpg)](docs/images/meteor-poly-mixer.jpg) | [![Live in Meteor](docs/images/meteor-live.jpg)](docs/images/meteor-live.jpg) |
-| [![Sequencer in Oracle](docs/images/oracle-sequencer.jpg)](docs/images/oracle-sequencer.jpg) | [![POLY Mixer in Oracle](docs/images/oracle-poly-mixer.jpg)](docs/images/oracle-poly-mixer.jpg) | [![Live in Oracle](docs/images/oracle-live.jpg)](docs/images/oracle-live.jpg) |
-| [![Sequencer in Regatta Light](docs/images/regatta-light-sequencer.jpg)](docs/images/regatta-light-sequencer.jpg) | [![POLY Mixer in Regatta Light](docs/images/regatta-light-poly-mixer.jpg)](docs/images/regatta-light-poly-mixer.jpg) | [![Live in Regatta Light](docs/images/regatta-light-live.jpg)](docs/images/regatta-light-live.jpg) |
-
 ## Features included in DMach+
 
 ### Instruments & Sound Design
 
-- **6 synthesized drum voices** — KICK, SNARE, HIHAT, TOM, CLAP and COWBELL, each with its own dedicated sound design controls.
-- **PolyLogue (POLY)** — A powerful polyphonic synthesizer with 3 morphing oscillators, dual filters, FM, ring modulation, waveform folding and up to 8 notes of polyphony.
-- **BASS** — A bassline and acid-inspired synthesizer with 2 oscillators, a sub-oscillator, noise generator, FM, a driven multimode filter, glide, slides, accents and extra bottom spice! Supports Mono, Unison and up to 4 notes of polyphony.
+- **6 synthesized drum voices** - KICK, SNARE, HIHAT, TOM, CLAP and COWBELL, each with its own dedicated sound design controls.
+- **PolyLogue (POLY)** - A powerful polyphonic synthesizer with 3 morphing oscillators, dual filters, FM, ring modulation, waveform folding and up to 8 notes of polyphony.
+- **BASS** - A bassline and acid-inspired synthesizer with 2 oscillators, a sub-oscillator, noise generator, FM, a driven multimode filter, glide, slides, accents and extra bottom spice! Supports Mono, Unison and up to 4 notes of polyphony.
 
 ### Sequencer
 
 - 8 independent sequencer tracks, each with its own dedicated instrument.
 - Adjustable pattern length from 8 to 64 steps.
 - Independent track lengths for creating polymeters and evolving patterns.
-- Real-time tempo control from 1 to 1000 BPM and Swing from 0 to 50%.
+- Real-time tempo control from 1 to 420 BPM and Swing from 0 to 50%.
 - Individual step pitch and velocity editing.
 - Polyphonic step sequencing with chord support for both synthesizers.
 - Draw and erase steps with a swipe of your finger.
@@ -74,8 +74,8 @@ Do what you wanna do whenever, wherever!
 
 ### Focus Mode & Quick Controls
 
-- **Quick Controls** — Access essential sound parameters directly from the sequencer without interrupting your creative flow.
-- **Focus Mode** — Dive deeper into sound design with dedicated editing panels for each instrument.
+- **Quick Controls** - Access essential sound parameters directly from the sequencer without interrupting your creative flow.
+- **Focus Mode** - Dive deeper into sound design with dedicated editing panels for each instrument.
 - Fully adjustable drum synthesis with expandable X/Y pads and customizable parameter assignments.
 - Dedicated oscillator mixers, filters, envelopes and modulation controls for both synthesizers.
 - Real-time parameter adjustments with precise numerical feedback.
@@ -83,10 +83,10 @@ Do what you wanna do whenever, wherever!
 
 ### Effects & Modulation
 
-- **Tape Delay** — Airwindows TapeDelay2 with tempo sync, feedback, filtering and flutter.
-- **Reverb** — Valley Plateau with extensive control over space, diffusion, decay and modulation.
-- **Saturation** — Add warmth, harmonics or aggressive distortion to individual instruments and the master mix.
-- **Modal Resonator** — Explore pitched resonances, experimental textures and rhythmic echoes.
+- **Tape Delay** - Airwindows TapeDelay2 with tempo sync, feedback, filtering and flutter.
+- **Reverb** - Valley Plateau with extensive control over space, diffusion, decay and modulation.
+- **Saturation** - Add warmth, harmonics or aggressive distortion to individual instruments and the master mix.
+- **Modal Resonator** - Explore pitched resonances, experimental textures and rhythmic echoes.
 - Independent effect sends for all 8 instruments.
 - **4 assignable LFOs** with multiple waveforms, tempo synchronization and free-running rates.
 - Up to 64 modulation routes with adjustable depth and polarity.
@@ -118,9 +118,9 @@ Transform your presets into live performance instruments!
 ### WAV Rendering & Stem Export
 
 - High-quality offline audio rendering.
-- **Normal** — 44.1 kHz / 16-bit stereo WAV.
-- **Max** — 48 kHz / 24-bit stereo WAV.
-- **Stems** — Export all 8 individual instruments and a separate effects track in 48 kHz / 32-bit floating-point stereo WAV, alongside a 24-bit master reference, conveniently packed into a single ZIP file.
+- **Normal** - 44.1 kHz / 16-bit stereo WAV.
+- **Max** - 48 kHz / 24-bit stereo WAV.
+- **Stems** - Export all 8 individual instruments and a separate effects track in 48 kHz / 32-bit floating-point stereo WAV, alongside a 24-bit master reference, conveniently packed into a single ZIP file.
 - Perfectly aligned stems ready for further mixing and processing in your favorite DAW.
 - Adjustable rendering length with Auto, 2x, 4x and 8x pattern repeats.
 - Optional effect tails to preserve natural reverb and delay decay.
@@ -160,6 +160,14 @@ Set `ANDROID_HOME` to your Android SDK directory and make sure Python 3 is avail
 ```bash
 ./gradlew :app:assembleDebug
 ```
+
+For an unsigned Release APK, run the following command from the project root.
+
+```bash
+./gradlew --no-daemon --no-build-cache --no-scan :app:assembleRelease
+```
+
+The unsigned APK is in `app/build/outputs/apk/release/`. The build uses the bundled source archives in `pd53/archives/` and requires Python 3 on the path as `python`.
 
 Run these commands from the project root. The first build requires internet access to download Gradle and dependencies unless they are already cached.
 

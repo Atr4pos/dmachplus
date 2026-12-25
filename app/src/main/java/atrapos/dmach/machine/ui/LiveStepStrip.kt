@@ -8,13 +8,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,10 +36,26 @@ import atrapos.dmach.machine.state.ViewState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-internal val liveStepGap = 1.dp
+private val liveStepGap = 2.dp
 
 internal const val LIVE_VELOCITY_HINT = "<Velo>"
 private const val LIVE_STEP_HOLD_MILLIS = 250L
+
+// Each strip follows playback independently. Multiple fingers can hold the same page.
+internal class LiveVelocityHold {
+    private var start by mutableIntStateOf(-1)
+    private var touches = 0
+
+    fun begin(step: Int) {
+        if (touches++ == 0) start = step / Patch.PAGE_STEPS * Patch.PAGE_STEPS
+    }
+
+    fun end() {
+        if (--touches == 0) start = -1
+    }
+
+    fun displayedStart(current: State<Int>): Int = if (start >= 0) start else current.value
+}
 
 @Composable
 internal fun LiveStepStrip(
@@ -55,7 +73,7 @@ internal fun LiveStepStrip(
     val length = state.performance.tracks[channel].effectiveLength(state.steps)
     val mask = Patch.sequenceMask(channel)
     val palette = LocalSequencerPalette.current
-    val shape = MaterialTheme.shapes.small
+    val shape = RoundedCornerShape(3.dp)
     val dispatch by rememberUpdatedState(onAction)
     val feedback by rememberUpdatedState(onVelocityFeedback)
     val holdRatchet by rememberUpdatedState(onRatchetHoldChange)
@@ -65,7 +83,8 @@ internal fun LiveStepStrip(
             if (position < length) position else -1
         }
     }
-    val start = pageStart.value
+    val hold = remember(channel, length, state.presetKey, state.lfoSource, ratchetEnabled) { LiveVelocityHold() }
+    val start = hold.displayedStart(pageStart)
     val displayedStart by rememberUpdatedState(start)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(liveStepGap)) {
         repeat(Patch.PAGE_STEPS) { column ->
@@ -119,13 +138,14 @@ internal fun LiveStepStrip(
                             var last = initialVelocity
                             var previousX = down.position.x
                             var dragging = false
-                            if (ratchetEnabled) holdRatchet(true) else feedback(target, LIVE_VELOCITY_HINT)
+                            if (ratchetEnabled) holdRatchet(true) else hold.begin(target)
                             try {
+                                if (!ratchetEnabled) feedback(target, LIVE_VELOCITY_HINT)
                                 do {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
                                     val finger = event.changes.firstOrNull { it.id == down.id } ?: break
                                     if (finger.isConsumed) break
-                                    if (!ratchetEnabled && occupied) {
+                                    if (!ratchetEnabled) {
                                         val dx = finger.position.x - previousX
                                         if (dragging || abs(dx) > viewConfiguration.touchSlop) {
                                             raw = (raw + dx / 1.dp.toPx()).coerceIn(0f, 100f)
@@ -144,7 +164,12 @@ internal fun LiveStepStrip(
                                     finger.consume()
                                 } while (finger.pressed)
                             } finally {
-                                if (ratchetEnabled) holdRatchet(false) else feedback(target, null)
+                                if (ratchetEnabled) {
+                                    holdRatchet(false)
+                                } else {
+                                    hold.end()
+                                    feedback(target, null)
+                                }
                             }
                         }
                     }
@@ -154,10 +179,12 @@ internal fun LiveStepStrip(
             }
             Box(
                 Modifier.weight(1f).fillMaxHeight().clip(shape).background(base).drawBehind {
-                    val flash = if (enabled && active) playhead.glow else 0f
-                    if (flash > 0f) {
-                        val brightness = if (checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS
-                        drawRect(lerp(base, palette.stepFlash, flash * brightness))
+                    if (enabled && active) {
+                        val flash = playhead.glow
+                        if (flash > 0f) {
+                            val brightness = if (checked) STEP_FLASH_BRIGHTNESS else EMPTY_FLASH_BRIGHTNESS
+                            drawRect(lerp(base, palette.stepFlash, flash * brightness))
+                        }
                     }
                 }.then(gesture).toggleable(value = checked, enabled = enabled, role = Role.Checkbox) {
                     dispatch(ToggleLiveStepAction(state.presetKey, channel, step))

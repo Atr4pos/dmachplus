@@ -1,0 +1,7 @@
+All sections have been modernized according to UIv2.
+
+LIVE mode has a redesigned step grid, more space between buttons and a meter that shows knob adjustments.
+
+Open effects from the Sequencer or Focus mode without moving the controls underneath. Tap the selected effect again to return to the screen you started from.
+
+The Preset Manager has an updated layout and a new menu icon.

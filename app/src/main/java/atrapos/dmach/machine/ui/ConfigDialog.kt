@@ -1,8 +1,15 @@
 package atrapos.dmach.machine.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,11 +37,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -55,9 +68,9 @@ internal fun TimingDialog(
     onDismiss: () -> Unit
 ) {
     MenuDialog(stringResource(R.string.pattern_timing), onDismiss) {
+        ConfigValue(configId, TimingControl.STEPS, steps, onAction)
         ConfigValue(configId, TimingControl.BPM, tempo, onAction)
         ConfigValue(configId, TimingControl.SWING, swing, onAction)
-        ConfigValue(configId, TimingControl.STEPS, steps, onAction)
     }
 }
 
@@ -67,7 +80,8 @@ internal fun SettingsDialog(
     onChange: (BooleanSetting, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    MenuDialog(stringResource(R.string.menu_settings), onDismiss) {
+    val settingsWidth = 264.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+    MenuDialog(stringResource(R.string.menu_settings), onDismiss, width = settingsWidth, showScrollbar = true) {
         ConfigCheckbox(stringResource(R.string.light_mode), settings.lightMode) {
             onChange(BooleanSetting.LIGHT_MODE, it)
         }
@@ -114,6 +128,9 @@ internal fun MenuDialog(
     onDismiss: () -> Unit,
     compact: Boolean = false,
     dismissible: Boolean = true,
+    width: Dp = if (compact) 340.dp else 460.dp,
+    showScrollbar: Boolean = false,
+    showCloseFooter: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val palette = LocalSequencerPalette.current
@@ -127,26 +144,74 @@ internal fun MenuDialog(
         PredictiveBackProgress(onProgress = { backProgress = it }, onBack = onDismiss, enabled = dismissible)
         FocusTheme {
             Column(
-                Modifier.padding(6.dp).width(if (compact) 340.dp else 460.dp)
+                Modifier.padding(6.dp).width(width)
                     .scale((1f - backProgress).coerceAtLeast(.85f)).menuFrame(palette)
             ) {
                 if (title != null) {
                     MenuHeading(title, if (compact || !dismissible) null else onDismiss)
                 }
-                Column(
-                    Modifier.weight(1f, fill = false).fillMaxWidth().padding(if (compact) 10.dp else 6.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 2.dp)
-                ) {
-                    content()
+                val scroll = rememberScrollState()
+                val inset = if (compact) 10.dp else 6.dp
+                Box(Modifier.weight(1f, fill = false).fillMaxWidth().padding(vertical = inset)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = inset).verticalScroll(scroll),
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 2.dp)
+                    ) {
+                        content()
+                    }
+                    if (showScrollbar) {
+                        MenuScrollbar(scroll, Modifier.matchParentSize().wrapContentWidth(Alignment.End))
+                    }
                 }
-                if (!compact && dismissible) {
+                if (showCloseFooter && !compact && dismissible) {
                     Box(Modifier.fillMaxWidth().background(palette.panel).padding(6.dp)) {
                         MenuAction(stringResource(R.string.close), onDismiss, Modifier.fillMaxWidth())
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MenuScrollbar(scroll: ScrollState, modifier: Modifier = Modifier) {
+    val range = scroll.maxValue
+    val viewport = scroll.viewportSize.toFloat()
+    if (range == 0 || range == Int.MAX_VALUE || viewport <= 0f) return
+
+    val accent = LocalSequencerPalette.current.accent
+    val minThumb = with(LocalDensity.current) { 24.dp.toPx() }
+    val thumb = (viewport * viewport / (viewport + range)).coerceAtLeast(minOf(minThumb, viewport / 2))
+    val travel = viewport - thumb
+    val drag = rememberDraggableState { delta ->
+        scroll.dispatchRawDelta(delta * range / travel)
+    }
+    // Keep the visible track in the menu padding and extend its hit area towards the rows.
+    Canvas(
+        modifier.width(16.dp).draggable(
+            state = drag,
+            orientation = Orientation.Vertical,
+            onDragStarted = { scroll.stopScroll(MutatePriority.UserInput) }
+        )
+    ) {
+        val inset = 3.dp.toPx()
+        val x = if (layoutDirection == LayoutDirection.Ltr) size.width - inset else inset
+        val top = travel * scroll.value / range
+        val radius = minOf(inset, thumb) / 2
+        drawLine(
+            accent.copy(alpha = .18f),
+            Offset(x, radius),
+            Offset(x, size.height - radius),
+            inset,
+            StrokeCap.Round
+        )
+        drawLine(
+            accent.copy(alpha = .85f),
+            Offset(x, top + radius),
+            Offset(x, top + thumb - radius),
+            inset,
+            StrokeCap.Round
+        )
     }
 }
 
@@ -230,11 +295,20 @@ internal fun ConfirmChoice(
     option2Text: String,
     onDismiss: () -> Unit,
     onOption1: () -> Unit,
-    onOption2: () -> Unit
+    onOption2: () -> Unit,
+    centered: Boolean = false
 ) {
-    MenuDialog(null, onDismiss, compact = true) {
-        Text(text, Modifier.padding(6.dp), style = MaterialTheme.typography.bodyMedium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    MenuDialog(null, onDismiss, compact = true, width = if (centered) 460.dp else 340.dp) {
+        Text(
+            text,
+            if (centered) Modifier.fillMaxWidth() else Modifier.padding(6.dp),
+            textAlign = if (centered) TextAlign.Center else TextAlign.Unspecified,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Row(
+            Modifier.fillMaxWidth().wrapContentWidth(Alignment.CenterHorizontally).width(320.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             MenuAction(option1Text, onOption1, Modifier.weight(1f))
             MenuAction(option2Text, onOption2, Modifier.weight(1f))
         }

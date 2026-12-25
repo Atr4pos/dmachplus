@@ -11,7 +11,7 @@ sealed class Destination {
     @Serializable
     data class Patch(
         val initialBank: String? = null,
-        val theme: String = ThemeChoice.STARLIGHT.name,
+        val theme: String = ThemeChoice.AFTERGLOW.name,
         val lightMode: Boolean = false
     ) : Destination()
 }

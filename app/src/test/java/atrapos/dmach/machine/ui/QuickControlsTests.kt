@@ -115,6 +115,14 @@ class QuickControlsTests {
     }
 
     @Test
+    fun tempoControlsStopAt420Bpm() {
+        val bpm = TimingControl.BPM
+        assertThat(bpm.value(0f)).isEqualTo(1)
+        assertThat(bpm.value(1f)).isEqualTo(420)
+        assertThat(bpm.edit(421)).isEqualTo(bpm.edit(420))
+    }
+
+    @Test
     fun timingDragDoesNotWriteOnOpenOrRepeatIntegerValues() {
         val drag = TimingDrag()
         val events = mutableListOf<Action>()

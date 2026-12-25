@@ -86,6 +86,11 @@ Java_net_simno_kortholt_KortholtPlayer_nativeMarkPlay(JNIEnv *, jobject) {
 }
 
 JNIEXPORT jstring JNICALL
+Java_net_simno_kortholt_KortholtPlayer_nativeCallbackBenchmark(JNIEnv *env, jobject, jboolean begin) {
+    return env->NewStringUTF(callback_benchmark::capture(begin).c_str());
+}
+
+JNIEXPORT jstring JNICALL
 Java_net_simno_kortholt_KortholtPlayer_nativeTiming(JNIEnv *env, jobject, jint phase, jint page) {
     return env->NewStringUTF(callback_trace::dump(phase, page).c_str());
 }

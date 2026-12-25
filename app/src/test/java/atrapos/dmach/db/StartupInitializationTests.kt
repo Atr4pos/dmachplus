@@ -8,7 +8,9 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import atrapos.dmach.BuildConfig
 import atrapos.dmach.data.Channel
+import atrapos.dmach.data.ModulationRoute
 import atrapos.dmach.data.Performance
+import atrapos.dmach.data.SharedLfo
 import atrapos.dmach.data.Tempo
 import atrapos.dmach.data.defaultPatch
 import atrapos.dmach.db.PatchRepository.Companion.toEntity
@@ -175,12 +177,20 @@ class StartupInitializationTests {
         var db = DbModule.createPatchDatabase(context, name)
         try {
             val dao = db.patchDao()
-            val seed = checkNotNull(dao.findPatch(title, PatchBank.FACTORY))
-            val edited = checkNotNull(dao.findPatch("Loud Stress Max", PatchBank.FACTORY)).copy(tempo = 111)
+            val source = checkNotNull(dao.findPatch("Loud Stress Max", PatchBank.FACTORY))
+            val edited = source.copy(tempo = 111)
+            val lfos = listOf(
+                SharedLfo(routes = listOf(ModulationRoute(6, 21, .34f, 0))),
+                SharedLfo(routes = listOf(ModulationRoute(7, 37, .34f, 0))),
+                SharedLfo(),
+                SharedLfo()
+            )
+            val performance = Json.decodeFromString<Performance>(source.performance).copy(lfos = lfos)
+            val seed = source.copy(id = null, title = title, performance = Json.encodeToString(performance))
             dao.internalReplacePatch(edited)
             dao.selectPatch(edited.title, PatchBank.FACTORY)
             dao.internalInsertPatch(seed.copy(id = null, bank = PatchBank.USER, tempo = 99))
-            dao.deletePatch(title, PatchBank.FACTORY)
+            assertThat(dao.hasPatch(title, PatchBank.FACTORY)).isFalse()
             db.close()
             context.getSharedPreferences("factory_presets", Context.MODE_PRIVATE).edit()
                 .putString("source_version_$name", "76bfb5d267971fdefd4fabaee306b7d71d683ebbf9fdb3e7f4e4975f53fbdffd")
@@ -189,8 +199,9 @@ class StartupInitializationTests {
             val updated = db.patchDao()
             assertThat(updated.getActivePatch()).isEqualTo(edited.copy(active = true))
             assertThat(updated.findPatch(title, PatchBank.USER)?.tempo).isEqualTo(99)
-            val patch = checkNotNull(updated.findPatch(title, PatchBank.FACTORY)).toPatch()
-            assertThat(patch).isEqualTo(seed.toPatch())
+            assertThat(updated.hasPatch(title, PatchBank.FACTORY)).isFalse()
+            val patch = checkNotNull(updated.findPatch(title, PatchBank.USER)).toPatch()
+            assertThat(patch).isEqualTo(seed.copy(bank = PatchBank.USER, tempo = 99).toPatch())
             val files = PatchFiles(context)
             val snapshot = files.snapshot(patch)
             val imported = (files.readDocument(Uri.fromFile(snapshot)) as PresetDocument.Complete).patch
@@ -261,6 +272,34 @@ class StartupInitializationTests {
     }
 
     @Test
+    fun upgradeFrom30171KeepsEditedSelectionSaveOrderAndDeletions(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "factory-30171.db"
+        context.deleteDatabase(name)
+        var db = DbModule.createPatchDatabase(context, name)
+        try {
+            val dao = db.patchDao()
+            val saved = checkNotNull(dao.findPatch("Plucks 5", PatchBank.FACTORY)).copy(tempo = 111, savedOrder = 99L)
+            dao.internalReplacePatch(saved)
+            dao.selectPatch(saved.title, saved.bank)
+            dao.deletePatch("Plucks 2", PatchBank.FACTORY)
+            val entries = dao.getPresetEntries().first()
+            db.close()
+            val prefs = context.getSharedPreferences("factory_presets", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putString("source_version_$name", "d601d442eea65ba9fa94541f81c4121303aa5c224f8a76e39accd0ba3bccad5d")
+                .commit()
+            db = DbModule.createPatchDatabase(context, name)
+            assertThat(db.patchDao().getActivePatch()).isEqualTo(saved.copy(active = true))
+            assertThat(db.patchDao().getPresetEntries().first()).isEqualTo(entries)
+            assertThat(prefs.getString("source_version_$name", null)).isEqualTo(BuildConfig.FACTORY_PRESETS_SHA256)
+        } finally {
+            db.close()
+            context.deleteDatabase(name)
+        }
+    }
+
+    @Test
     fun upgradeFrom30127RetainsEditedFactorySoundAndSelection(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "factory-30127.db"
@@ -269,6 +308,8 @@ class StartupInitializationTests {
         try {
             val dao = db.patchDao()
             val title = "Stress Codex Max"
+            val legacy = checkNotNull(dao.findPatch("Loud Stress Max", PatchBank.FACTORY))
+            dao.internalInsertPatch(legacy.copy(id = null, title = title))
             val saved = checkNotNull(dao.findPatch(title, PatchBank.FACTORY)).copy(tempo = 111)
             dao.internalReplacePatch(saved)
             dao.selectPatch(title, PatchBank.FACTORY)

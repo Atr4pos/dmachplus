@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -74,6 +76,7 @@ import atrapos.dmach.data.StepExpression
 import atrapos.dmach.data.Steps
 import atrapos.dmach.machine.state.ChangeSequenceAction
 import atrapos.dmach.theme.AppTheme
+import atrapos.dmach.util.FollowTrace
 import kotlin.math.abs
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.coroutines.delay
@@ -138,19 +141,20 @@ fun SequenceControls(
     }
 }
 
+private val effectRailSpacing = 2.dp
+internal val effectRailMinHeight = (48.dp + effectRailSpacing) * FocusEffect.entries.size
+
 @Composable
 private fun FocusEffectRail(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val spacing = 2.dp
-    val minimumHeight = (48.dp + spacing) * FocusEffect.entries.size
     BoxWithConstraints(modifier.width(AppTheme.dimens.buttonMedium).fillMaxHeight()) {
-        val railModifier = if (maxHeight < minimumHeight) {
-            Modifier.verticalScroll(rememberScrollState()).height(minimumHeight)
+        val railModifier = if (maxHeight < effectRailMinHeight) {
+            Modifier.verticalScroll(rememberScrollState()).height(effectRailMinHeight)
         } else {
             Modifier.fillMaxHeight()
         }
         Column(
-            railModifier.padding(top = spacing),
-            verticalArrangement = Arrangement.spacedBy(spacing),
+            railModifier.padding(top = effectRailSpacing),
+            verticalArrangement = Arrangement.spacedBy(effectRailSpacing),
             content = content
         )
     }
@@ -171,11 +175,29 @@ internal fun previewVelocities(sequence: List<Int>, expression: StepExpression):
     return levels
 }
 
+// Only the old and new outlines and their accessibility properties need to change.
+internal fun patternSelection(page: State<Int>, index: Int): State<Boolean> =
+    derivedStateOf(structuralEqualityPolicy()) { page.value == index }
+
+@Composable
+private fun PatternRow(
+    page: State<Int>,
+    modifier: Modifier = Modifier,
+    buttons: @Composable (State<Int>) -> Unit
+) {
+    // Read the page in composition alongside SequencerPage. Like cellPage in StepSequencer,
+    // publish it to drawing and semantics only when that snapshot applies.
+    val composedPage = rememberUpdatedState(page.value)
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        buttons(composedPage)
+    }
+}
+
 @Composable
 fun PatternControls(
     sequence: PersistentList<Int>,
     expression: StepExpression,
-    page: Int,
+    page: State<Int>,
     length: Int,
     playhead: SequencerPlayhead,
     source: Long,
@@ -244,13 +266,15 @@ fun PatternControls(
             outlineAlpha.animateTo(1f, infiniteRepeatable(tween(625), RepeatMode.Reverse))
         }
     }
-    val levels = remember(sequence, expression.velocities) { previewVelocities(sequence, expression) }
+    val levels = remember(sequence, expression.velocities) {
+        val timing = FollowTrace.work?.previewLevels?.start()
+        previewVelocities(sequence, expression).also { timing?.end(it.size) }
+    }
     val shape = MaterialTheme.shapes.small
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    PatternRow(page, modifier) { composedPage ->
         repeat(4) { index ->
+            val buttonTiming = FollowTrace.work?.buttonStart(index)
+            val selected = remember(composedPage, index) { patternSelection(composedPage, index) }
             val firstStep = index * Patch.PAGE_STEPS
             val enabled = firstStep < length
             val indicatorStep by remember(playhead, firstStep, length) {
@@ -269,7 +293,9 @@ fun PatternControls(
                 text = "",
                 // The face draws the step lights and the button supplies the spoken range.
                 content = {},
-                selected = page == index,
+                // The toolbar has fixed faces and empty labels. Only Focus styles a selected border.
+                selected = LocalFocusPalette.current != null && selected.value,
+                semanticsSelected = selected,
                 enabled = enabled,
                 enabledBackground = palette.pageFace(index),
                 disabledBackground = palette.body,
@@ -321,6 +347,7 @@ fun PatternControls(
                     .padding(horizontal = 1.dp)
                     .graphicsLayer(clip = false)
                     .drawWithCache {
+                        val geometryTiming = FollowTrace.work?.geometry?.get(index)?.start()
                         val stroke = 1.dp.toPx()
                         val outline = Stroke(stroke)
                         val corner = CornerRadius(shape.topStart.toPx(size, this))
@@ -336,9 +363,11 @@ fun PatternControls(
                         val positions = Array(Patch.PAGE_STEPS) { light ->
                             Offset(firstX + light % 4 * pitch, firstY + light / 4 * pitch)
                         }
-                        onDrawWithContent {
-                            drawContent()
-                            val playing = if (enabled) indicatorStep else -1
+                        geometryTiming?.end()
+                        // The draw cache owns the recorded dots. Only the overlay reads the playback clock.
+                        val baseTiming = FollowTrace.work?.previewBase?.start()
+                        val dots = obtainGraphicsLayer()
+                        dots.record {
                             repeat(Patch.PAGE_STEPS) { light ->
                                 val step = firstStep + light
                                 val color = when {
@@ -348,12 +377,19 @@ fun PatternControls(
                                 }
                                 drawCircle(color, radius, positions[light])
                             }
+                        }
+                        baseTiming?.end()
+                        onDrawWithContent {
+                            drawContent()
+                            val drawTiming = FollowTrace.work?.preview?.get(index)?.start()
+                            drawLayer(dots)
+                            val playing = if (enabled) indicatorStep else -1
                             if (playing >= 0) {
                                 val glow = playhead.previewGlow
                                 val alpha = glow * glow * (3f - 2f * glow)
                                 drawCircle(palette.stepFlash, radius, positions[playing], alpha = alpha)
                             }
-                            if (enabled && page == index) {
+                            if (enabled && selected.value) {
                                 drawRoundRect(palette.pageOutline, inset, bounds, corner, style = outline)
                             }
                             val window = copyWindow
@@ -366,14 +402,16 @@ fun PatternControls(
                                     style = outline
                                 )
                             }
+                            drawTiming?.end()
                         }
                     }
             )
+            buttonTiming?.end()
         }
     }
 }
 
-internal val mixerKnobDragRange = 60.dp
+internal val mixerKnobDragRange = 90.dp
 
 @Composable
 fun MixerKnob(
@@ -385,8 +423,10 @@ fun MixerKnob(
     onChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     iconSize: Dp = 32.dp,
-    idleCaption: String? = null
+    idleCaption: String? = null,
+    onTouch: (Float) -> Unit = {}
 ) {
+    val currentOnTouch by rememberUpdatedState(onTouch)
     val currentOnChange by rememberUpdatedState(onChange)
     var value by remember(controlId) { mutableFloatStateOf(initialValue) }
     val currentInitial by rememberUpdatedState(initialValue)
@@ -422,6 +462,7 @@ fun MixerKnob(
                     val down = awaitFirstDown(pass = PointerEventPass.Initial)
                     down.consume()
                     if (idleCaption != null) value = currentInitial
+                    currentOnTouch(value)
                     adjusting = true
                     var previousX = down.position.x
                     var rawValue = value

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.LocalTextStyle
@@ -146,6 +147,44 @@ private val liveSendEffects = listOf(
     FocusEffect.MODAL to "Mod"
 )
 
+internal class LiveKnobMeterState {
+    var level by mutableFloatStateOf(0f)
+    var touches by mutableIntStateOf(0)
+        private set
+
+    fun start(value: Float) {
+        level = value
+        touches++
+    }
+}
+
+@Composable
+private fun LiveKnobMeter(meter: LiveKnobMeterState, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(50)
+    val flash = remember(meter) { Animatable(0f) }
+    val touches = meter.touches
+    LaunchedEffect(meter, touches) {
+        if (touches > 0) {
+            flash.snapTo(1f)
+            flash.animateTo(0f, tween(220))
+        }
+    }
+    Canvas(modifier.clip(shape).background(colors.surfaceContainer)) {
+        val height = size.height * meter.level.coerceIn(0f, 1f)
+        drawRect(colors.primary, Offset(0f, size.height - height), Size(size.width, height))
+        val stroke = 1.dp.toPx()
+        val inset = stroke / 2
+        drawRoundRect(
+            lerp(colors.outline, colors.onSurface, flash.value),
+            topLeft = Offset(inset, inset),
+            size = Size(size.width - stroke, size.height - stroke),
+            cornerRadius = CornerRadius((size.width - stroke) / 2),
+            style = Stroke(stroke)
+        )
+    }
+}
+
 @Composable
 internal fun LiveSurface(
     state: ViewState,
@@ -197,68 +236,82 @@ internal fun LiveSurface(
     }
     // Machine supplies the 2 dp start inset. Mirror it on the right.
     val endInset = 2.dp
-    val padInset = 4.dp
+    val padInset = 2.dp
     // Machine's start inset mirrors endInset. Round the two layout paddings separately.
     val rollExtension = with(LocalDensity.current) { (endInset.roundToPx() + padInset.roundToPx()).toDp() }
     BoxWithConstraints(Modifier.fillMaxSize().padding(end = endInset)) {
-        val instrumentHeight = minOf(80.dp, maxHeight * .28f)
+        val instrumentHeight = minOf(69.dp, maxHeight * .28f)
+        val bottomBarGap = 1.dp
         val gap = 2.dp
-        val stepEdgeGap = 4.dp
         val tabWidth = minOf(44.dp, maxWidth * .085f)
         val buttonGap = 4.dp
-        val railWidth = if (retracted) tabWidth else tabWidth * 2 + buttonGap
-        val tabEndPadding = 6.dp - endInset
+        val tabEndPadding = padInset
         val stripWidth = minOf(78.dp, maxWidth * .1f)
-        val instrumentWidth = (maxWidth - stripWidth - gap - railWidth - tabEndPadding).coerceAtLeast(0.dp)
         val centeredWidth = maxWidth - (toolbarWidth + gap) * 2
         val besideToolbar = centeredWidth >= 364.dp
-        val switchGroupBudget = if (besideToolbar) minOf(toolbarWidth, 100.dp) else minOf(maxWidth * .2f, 100.dp)
-        val padsWidth = if (besideToolbar) toolbarWidth else minOf(toolbarWidth, maxWidth * .22f)
-        val panelStart = padsWidth + gap
+        val padsWidth = if (besideToolbar) {
+            maxOf(toolbarWidth, minOf(148.dp, maxWidth * .19f))
+        } else {
+            minOf(toolbarWidth, maxWidth * .22f)
+        }
+        val groupGap = 4.dp
+        val panelStart = padsWidth - padInset + groupGap
         val panelTop = if (besideToolbar) 0.dp else toolbarHeight + gap
-        val panelHeight = (maxHeight - panelTop - instrumentHeight - gap).coerceAtLeast(0.dp)
+        val panelHeight = (maxHeight - panelTop - instrumentHeight - bottomBarGap).coerceAtLeast(0.dp)
         val rowHeight = panelHeight / sequencerChannelOrder.size
-        val knobWidth = minOf(26.dp, maxWidth * .04f, rowHeight)
-        val fxGroupGap = 3.dp
-        val sendGap = 2.dp
-        val recordToVolGap = 3.dp
-        val mixerGap = 4.dp
-        val panToTriggerGap = 3.dp
-        val nameStyle = LocalTextStyle.current.copy(fontSize = channelNameFontSize)
+        val rowBudget = (maxWidth - panelStart - endInset).coerceAtLeast(0.dp)
+        val nameStyle = LocalTextStyle.current.copy(fontFamily = sequencerFont, fontSize = channelNameFontSize)
         val textMeasurer = rememberTextMeasurer()
         val widestNamePx = remember(textMeasurer, nameStyle) {
             ChannelName.entries.maxOf { channel ->
                 textMeasurer.measure(channel.name, style = nameStyle, maxLines = 1).size.width
             }
         }
-        // Keep the Live label aligned with its original 3 dp start and 9 dp end insets.
-        val channelSelectionWidth = with(LocalDensity.current) { widestNamePx.toDp() } + 12.dp
-        val preferredStepStripWidth = 14.dp * Patch.PAGE_STEPS + liveStepGap * (Patch.PAGE_STEPS - 1)
-        val rowEndGap = 16.dp
-        val rowBudget = (maxWidth - panelStart - (rowEndGap - endInset)).coerceAtLeast(0.dp)
-        val switchWidth = minOf(26.dp, switchGroupBudget * .28f)
-        val sendGaps = sendGap * (liveSendEffects.size - 1)
-        val voiceToDivisionGap = 3.dp
-        val rightGaps = stepEdgeGap + ratchetToRandomGap + voiceToDivisionGap + fxGroupGap + sendGaps
-        val preferredRightWidth = switchWidth * 2 + knobWidth * (1 + liveSendEffects.size) + rightGaps
-        val available = (rowBudget - preferredRightWidth + knobWidth + sendGap).coerceAtLeast(0.dp)
-        val recordWidth = minOf(28.dp, rowHeight, available * .07f)
-        val leftControlsWidth = 1.dp + recordWidth +
-            knobWidth * 2 + recordToVolGap + mixerGap + panToTriggerGap + channelSelectionWidth + stepEdgeGap
-        val preferredPanelWidth = leftControlsWidth + preferredStepStripWidth
-        // Share a width shortfall across the trailing controls before compressing steps further.
-        val reduction = (preferredPanelWidth + preferredRightWidth - rowBudget).coerceAtLeast(0.dp) /
-            (3 + liveSendEffects.size)
-        val rateWidth = (knobWidth - reduction).coerceAtLeast(minOf(22.dp, knobWidth))
-        val ratchetSwitchWidth = (switchWidth - reduction).coerceAtLeast(minOf(22.dp, switchWidth))
-        val controlsWidth = ratchetSwitchWidth * 2 + ratchetToRandomGap
-        val rightWidth = fxGroupGap + rateWidth * liveSendEffects.size + sendGaps + stepEdgeGap + controlsWidth
-        val panelWidth = (rowBudget - rightWidth).coerceAtLeast(0.dp)
+        // At reference size the 20.2 dp faces have 8 dp between them. The full column accepts drags.
+        val scale = minOf(1f, rowBudget / 622.dp)
+        val knobWidth = minOf(28.2.dp * scale, rowHeight)
+        val switchStyle = LocalTextStyle.current.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        val density = LocalDensity.current
+
+        // Reserve the armed label width so toggling a switch never shifts the steps.
+        @Composable
+        fun switchWidth(label: String): Dp {
+            val pixels = remember(textMeasurer, switchStyle, label) {
+                textMeasurer.measure(label, switchStyle, maxLines = 1).size.width
+            }
+            val width = with(density) { pixels.toDp() } + 6.dp
+            return minOf(width, 35.dp * scale, rowHeight)
+        }
+        val recordWidth = switchWidth("REC")
+        val ratchetWidth = switchWidth("RACH")
+        val randomWidth = switchWidth("RND")
+        val channelSelectionWidth = (with(LocalDensity.current) { widestNamePx.toDp() } + 14.dp)
+            .coerceIn(51.dp * scale, 64.dp * scale)
+        val stepEdgeGap = 2.dp
+        val laneFace = Modifier.fillMaxHeight(.8f)
+        // Round once so the vertical and horizontal gaps match even at odd pixel counts.
+        val sequencerFace = with(density) {
+            val gapPx = stepEdgeGap.roundToPx()
+            val topPx = gapPx / 2
+            Modifier.fillMaxHeight().padding(top = topPx.toDp(), bottom = (gapPx - topPx).toDp())
+        }
+        val railWidth = if (retracted) tabWidth else tabWidth * 2 + buttonGap
+        val instrumentWidth = (maxWidth - stripWidth - gap - railWidth - tabEndPadding).coerceAtLeast(0.dp)
         val colors = MaterialTheme.colorScheme
+        val meter = remember(state.presetKey) { LiveKnobMeterState() }
+        val meterGap = panelStart - toolbarWidth
+        if (besideToolbar && meterGap >= 8.dp) {
+            val meterWidth = minOf(10.dp, meterGap - 4.dp)
+            LiveKnobMeter(
+                meter,
+                Modifier.offset(x = toolbarWidth + (meterGap - meterWidth) / 2, y = padInset)
+                    .size(meterWidth, toolbarHeight - padInset)
+            )
+        }
         val channelPanel = remember { LiveChannelPanel() }
         Column(
             Modifier.align(Alignment.TopStart).offset(x = panelStart, y = panelTop)
-                .size(panelWidth + rightWidth, panelHeight).background(colors.surface)
+                .size(rowBudget, panelHeight).background(colors.surface)
                 .onGloballyPositioned { channelPanel.layout = it }
                 .liveChannelSelectionInput(channelPanel, state.presetKey, resumed)
         ) {
@@ -302,91 +355,88 @@ internal fun LiveSurface(
                     Modifier.fillMaxWidth().weight(1f),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        Modifier.width(panelWidth).fillMaxHeight()
-                            .padding(start = 1.dp, top = 1.dp, bottom = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val selected = voice == channel
-                        val bit = 1 shl voice
-                        RecordButton(
-                            voice,
-                            armedMask and bit != 0,
-                            overdubMask and bit != 0,
-                            onTap = {
-                                armedMask = armedMask xor bit
-                                overdubMask = overdubMask and bit.inv()
-                            },
-                            onHold = if (voice >= 6) ({ overdubMask = overdubMask xor bit }) else null,
-                            modifier = Modifier.width(recordWidth).fillMaxHeight(.85f)
-                        )
-                        Spacer(Modifier.width(recordToVolGap))
-                        androidx.compose.runtime.key(state.lfoSource) {
-                            LiveMixerControls(voice, state, onAction, knobWidth, mixerGap)
-                        }
-                        Spacer(Modifier.width(panToTriggerGap))
-                        LiveVoicePlate(
-                            channelPanel,
-                            voice,
-                            selected,
-                            voicePadPresses[voice].value,
-                            triggerPulses[voice].intValue,
-                            voice in state.mutedChannels,
-                            { if (!selected) onAction(SelectChannelAction(voice)) },
-                            { onAction(ChannelTapAction(voice, SystemClock.uptimeMillis())) },
-                            Modifier.width(channelSelectionWidth).fillMaxHeight(.85f),
-                            velocityLabel
-                        )
-                        Spacer(Modifier.width(voiceToDivisionGap))
-                        androidx.compose.runtime.key(state.lfoSource) {
-                            LiveDivisionKnob(
-                                voice = voice,
-                                rate = rate,
-                                presetKey = state.presetKey,
-                                onRate = { channel, next ->
-                                    onRatchetCommand(channel, RatchetCommand.RATE, next)
-                                    onRatchetRate(channel, next)
-                                },
-                                modifier = Modifier.width(rateWidth).fillMaxHeight()
-                            )
-                        }
-                        Spacer(Modifier.width(stepEdgeGap))
-                        LiveStepStrip(
-                            channel = voice,
-                            state = state,
-                            playhead = playhead,
-                            pageStart = pageStart,
-                            ratchetEnabled = canRatchet,
-                            onRatchetHoldChange = holdRatchet,
-                            onVelocityFeedback = { step, label ->
-                                if (label != null || step == feedbackStep) {
-                                    feedbackStep = step
-                                    velocityLabel = label
-                                }
-                            },
-                            onAction = onAction,
-                            modifier = Modifier.weight(1f).fillMaxHeight(.9f)
-                        )
+                    val selected = voice == channel
+                    val bit = 1 shl voice
+                    RecordButton(
+                        voice,
+                        armedMask and bit != 0,
+                        overdubMask and bit != 0,
+                        onTap = {
+                            armedMask = armedMask xor bit
+                            overdubMask = overdubMask and bit.inv()
+                        },
+                        onHold = if (voice >= 6) ({ overdubMask = overdubMask xor bit }) else null,
+                        modifier = laneFace.width(recordWidth)
+                    )
+                    Spacer(Modifier.width(groupGap))
+                    androidx.compose.runtime.key(state.lfoSource) {
+                        LiveMixerControls(voice, state, onAction, knobWidth, meter)
                     }
-                    Spacer(Modifier.width(fxGroupGap))
-                    val sends = state.voiceSends.getOrElse(voice) { VoiceSends() }
-                    val sendSlot = Modifier.width(rateWidth).fillMaxHeight()
-                    liveSendEffects.forEachIndexed { index, (effect, label) ->
-                        if (index > 0) Spacer(Modifier.width(sendGap))
-                        androidx.compose.runtime.key(state.lfoSource) {
-                            LiveSendKnob(
-                                label = label,
-                                bypassed = state.bypassedEffects and effect.bypassBit != 0,
-                                voice = voice,
-                                presetKey = state.presetKey,
-                                value = sends[effect],
-                                onChange = { onAction(ChangeEffectsAction(effect, -1, it, voice)) },
-                                onOpen = { if (resumed) editingSend = voice to effect },
-                                modifier = sendSlot
-                            )
-                        }
-                    }
+                    Spacer(Modifier.width(2.dp * scale))
+                    LiveVoicePlate(
+                        channelPanel,
+                        voice,
+                        selected,
+                        voicePadPresses[voice].value,
+                        triggerPulses[voice].intValue,
+                        voice in state.mutedChannels,
+                        { if (!selected) onAction(SelectChannelAction(voice)) },
+                        { onAction(ChannelTapAction(voice, SystemClock.uptimeMillis())) },
+                        sequencerFace.width(channelSelectionWidth),
+                        velocityLabel
+                    )
                     Spacer(Modifier.width(stepEdgeGap))
+                    LiveStepStrip(
+                        channel = voice,
+                        state = state,
+                        playhead = playhead,
+                        pageStart = pageStart,
+                        ratchetEnabled = canRatchet,
+                        onRatchetHoldChange = holdRatchet,
+                        onVelocityFeedback = { step, label ->
+                            if (label != null || step == feedbackStep) {
+                                feedbackStep = step
+                                velocityLabel = label
+                            }
+                        },
+                        onAction = onAction,
+                        modifier = sequencerFace.weight(1f)
+                    )
+                    Spacer(Modifier.width(stepEdgeGap))
+                    val sends = state.voiceSends.getOrElse(voice) { VoiceSends() }
+                    val sendSlot = Modifier.width(knobWidth).fillMaxHeight()
+                    val group = Modifier.background(colors.surfaceContainer, MaterialTheme.shapes.small)
+                    Row(group) {
+                        liveSendEffects.forEach { (effect, label) ->
+                            androidx.compose.runtime.key(state.lfoSource) {
+                                LiveSendKnob(
+                                    label = label,
+                                    bypassed = state.bypassedEffects and effect.bypassBit != 0,
+                                    voice = voice,
+                                    presetKey = state.presetKey,
+                                    value = sends[effect],
+                                    meter = meter,
+                                    onChange = { onAction(ChangeEffectsAction(effect, -1, it, voice)) },
+                                    onOpen = { if (resumed) editingSend = voice to effect },
+                                    modifier = sendSlot
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.runtime.key(state.lfoSource) {
+                        LiveDivisionKnob(
+                            voice = voice,
+                            rate = rate,
+                            meter = meter,
+                            presetKey = state.presetKey,
+                            onRate = { channel, next ->
+                                onRatchetCommand(channel, RatchetCommand.RATE, next)
+                                onRatchetRate(channel, next)
+                            },
+                            modifier = sendSlot.then(group)
+                        )
+                    }
+                    Spacer(Modifier.width(groupGap))
                     LiveRatchetControls(
                         voice = voice,
                         armed = ratchetArmed,
@@ -405,7 +455,9 @@ internal fun LiveSurface(
                             onAction(LiveArmAction(state.presetKey, voice, LiveArm.RATCHET, it))
                             ratchetLatched = false
                         },
-                        modifier = Modifier.width(controlsWidth).fillMaxHeight().padding(vertical = 1.dp)
+                        ratchetWidth = ratchetWidth,
+                        randomWidth = randomWidth,
+                        modifier = laneFace
                     )
                 }
             }
@@ -418,7 +470,7 @@ internal fun LiveSurface(
             onAction,
             Modifier.align(Alignment.TopStart).offset(y = toolbarHeight)
                 .size(padsWidth, (maxHeight - toolbarHeight - instrumentHeight).coerceAtLeast(0.dp))
-                .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
+                .padding(start = padInset, top = padInset, end = padInset, bottom = bottomBarGap)
                 .holdLiveTarget(state.presetKey, padVoice) { heldPadVoice = it }
         )
         var heldInstrument by remember(state.presetKey) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -481,6 +533,7 @@ internal fun LiveSurface(
                     release
                 },
                 modifier = buttonModifier,
+                selected = voice == channel,
                 onCancel = gesture::cancel
             ) {
                 LiveLaneLamp(
@@ -498,11 +551,12 @@ internal fun LiveSurface(
                 .then(
                     if (retracted) {
                         Modifier.background(colors.surfaceContainer, MaterialTheme.shapes.small)
-                            .padding(start = padInset, top = 4.dp, end = 4.dp, bottom = 2.dp)
+                            .padding(horizontal = padInset)
                     } else {
                         Modifier
                     }
                 )
+                .padding(vertical = 2.dp)
                 .holdLiveTarget(state.presetKey, target) { heldInstrument = it }
         ) {
             Row(
@@ -556,9 +610,10 @@ internal fun LiveSurface(
             if (retracted) {
                 val switches = remember(state.presetKey) { LiveSwitchPair() }
                 val switchGap = 4.dp
+                val holdWidth = minOf(48.dp, (padsWidth - padInset * 2 - switchGap).coerceAtLeast(0.dp) / 2)
                 val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 Row(
-                    Modifier.fillMaxSize().padding(end = tabWidth + 4.dp)
+                    Modifier.fillMaxSize().padding(end = railWidth + 4.dp)
                         .liveSwitchInput(switches, rollExtension, switchGap, rtl),
                     horizontalArrangement = Arrangement.spacedBy(switchGap)
                 ) {
@@ -594,7 +649,7 @@ internal fun LiveSurface(
                                 }
                                 release
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.width(holdWidth),
                             switch = if (random) switches.random else switches.roll
                         ) {
                             Text(
@@ -605,7 +660,7 @@ internal fun LiveSurface(
                         }
                     }
                     Row(
-                        Modifier.weight(13f),
+                        Modifier.weight(1f).padding(start = 2.dp, end = 1.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         for (voice in sequencerChannelOrder) {
@@ -661,7 +716,7 @@ internal fun LiveSurface(
                         instrumentWidth,
                         Modifier.align(Alignment.CenterStart)
                             .offset(x = stripWidth)
-                            .size(instrumentWidth, instrumentHeight)
+                            .width(instrumentWidth).fillMaxHeight()
                     )
                 }
             }
@@ -698,6 +753,7 @@ private fun Modifier.livePadFace(
     palette: SequencerPalette,
     face: Color,
     pressed: Boolean,
+    selected: Boolean = false,
     illumination: () -> Float
 ) = drawWithCache {
     val depth = minOf(2.dp.toPx(), size.height * .08f)
@@ -715,12 +771,13 @@ private fun Modifier.livePadFace(
         drawRoundRect(palette.unlit, cornerRadius = radius)
         drawRoundRect(bevel, origin, bounds, radius)
         if (light > 0f) drawRoundRect(palette.selection, origin, bounds, radius, alpha = light * .18f)
-        drawRoundRect(lerp(palette.edge, palette.selection, light), origin, bounds, radius, style = outline)
+        val edge = if (selected) palette.selection else lerp(palette.edge, palette.selection, light)
+        drawRoundRect(edge, origin, bounds, radius, style = outline)
         translate(top = origin.y - depth / 2f) { this@onDrawWithContent.drawContent() }
     }
 }
 
-// Expand only the input layer into the start margin. The row still measures its original weights.
+// Expand only the input layer into the start margin. The visible row keeps its original bounds.
 private fun Modifier.liveSwitchInput(pair: LiveSwitchPair, inset: Dp, gap: Dp, rtl: Boolean) =
     layout { measurable, constraints ->
         val extra = inset.roundToPx()
@@ -766,6 +823,7 @@ private fun LivePerformancePad(
     onDown: (() -> Long) -> (() -> Unit),
     modifier: Modifier = Modifier,
     onCancel: () -> Unit = {},
+    selected: Boolean = false,
     switch: LiveSwitchHold? = null,
     light: @Composable () -> Unit
 ) {
@@ -857,7 +915,7 @@ private fun LivePerformancePad(
                 }
                 true
             }
-        }.then(input).livePadFace(palette, face, held || accessibleRelease != null, ::flash),
+        }.then(input).livePadFace(palette, face, held || accessibleRelease != null, selected, ::flash),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
@@ -1189,12 +1247,15 @@ private fun LiveVoicePlate(
         if (selected) {
             Spacer(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(3.dp).background(palette.selection))
         }
-        Text(
+        BasicText(
             ChannelName.entries[voice].name,
-            modifier = Modifier.padding(start = 3.dp, end = 9.dp),
-            color = if (pressed) palette.body else releaseInk,
-            fontFamily = sequencerFont,
-            fontSize = channelNameFontSize,
+            modifier = Modifier.padding(start = 8.dp, end = 6.dp),
+            style = LocalTextStyle.current.copy(
+                color = if (pressed) palette.body else releaseInk,
+                fontFamily = sequencerFont
+            ),
+            autoSize = TextAutoSize.StepBased(5.sp, channelNameFontSize, .25.sp),
+            softWrap = false,
             maxLines = 1
         )
     }
@@ -1421,7 +1482,8 @@ private fun LiveInstrument(
     val palette = LocalSequencerPalette.current
     if (drums) {
         Column(instrument) {
-            for (row in drumPadRows) {
+            for ((index, row) in drumPadRows.withIndex()) {
+                val faceInset = if (index == 0) Modifier.padding(bottom = 1.dp) else Modifier.padding(top = 1.dp)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     for (note in row) {
                         val semitone = note + pitchOffset
@@ -1430,7 +1492,7 @@ private fun LiveInstrument(
                         val face = if (enabled) palette.face else palette.panel
                         Box(
                             Modifier.weight(1f).fillMaxHeight()
-                                .padding(1.dp)
+                                .padding(horizontal = 1.dp).then(faceInset)
                                 .livePadFace(palette, face, active) { if (active) 1f else 0f },
                             contentAlignment = Alignment.Center
                         ) {

@@ -8,6 +8,28 @@ import org.junit.Test
 
 class LivePerformanceGestureTests {
     @Test
+    fun velocityHoldPinsOnlyItsStripUntilTheLastFingerLeaves() {
+        val page = androidx.compose.runtime.mutableIntStateOf(16)
+        val kick = LiveVelocityHold()
+        val snare = LiveVelocityHold()
+        // Playback passed step 16 during the long-press timeout.
+        kick.begin(15)
+        assertThat(kick.displayedStart(page)).isEqualTo(0)
+        assertThat(snare.displayedStart(page)).isEqualTo(16)
+        kick.begin(7)
+        page.intValue = 32
+        kick.end()
+        assertThat(kick.displayedStart(page)).isEqualTo(0)
+        kick.end()
+        assertThat(kick.displayedStart(page)).isEqualTo(32)
+        kick.begin(47)
+        page.intValue = 0
+        assertThat(kick.displayedStart(page)).isEqualTo(32)
+        kick.end()
+        assertThat(kick.displayedStart(page)).isEqualTo(0)
+    }
+
+    @Test
     fun retiredRandomSwitchesKeepTheirNativeSlots() {
         assertThat(RatchetCommand.RESERVED_8.ordinal).isEqualTo(8)
         assertThat(RatchetCommand.RESERVED_9.ordinal).isEqualTo(9)

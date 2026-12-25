@@ -16,12 +16,14 @@ import atrapos.dmach.machine.state.LoadAction
 import atrapos.dmach.machine.state.MachineProcessor
 import atrapos.dmach.machine.state.MachineStateReducer
 import atrapos.dmach.machine.state.PlaybackAction
+import atrapos.dmach.machine.state.PlaybackStartedAction
 import atrapos.dmach.machine.state.Result
 import atrapos.dmach.machine.state.SettingsAction
 import atrapos.dmach.machine.state.ViewState
 import atrapos.dmach.playback.ExportTiming
 import atrapos.dmach.playback.RenderSnapshot
 import atrapos.dmach.playback.RenderedWave
+import atrapos.dmach.util.StartupDiagnostics
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -47,10 +49,20 @@ class MachineViewModel @Inject constructor(
     val editStatus = processor.editStatus
     val audioStartFailed = processor.audioStartFailed
     val notificationFailed = processor.notificationFailed
+    internal val requestedPlay = processor.requestedPlay
+    internal val playRejection = processor.playRejection
+    internal val toggleTransport: (StartupDiagnostics.PlayAttempt?) -> Unit = {
+        onAction(processor.toggleTransport(it))
+    }
     val focusFailed = processor.focusFailed
     val settingsFailed = processor.settingsFailed
 
     init {
+        viewModelScope.launch {
+            processor.deferredStarts.collect { target ->
+                if (target != null) onAction(PlaybackStartedAction(target))
+            }
+        }
         viewModelScope.launch {
             processor.playbackFailures.collect { request ->
                 if (request != null) onAction(FailedPlaybackAction(request))

@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -55,8 +55,7 @@ internal val ratchetDivisions = listOf(
     2 to "1/16T", 3 to "1/32", 4 to "1/32T", 5 to "1/64", 9 to "1/64T"
 )
 private const val SEND_MENU_HOLD_MILLIS = 800L
-private val divisionDragRange = 90.dp
-internal val ratchetToRandomGap = 2.dp
+private val ratchetToRandomGap = 4.dp
 
 @Composable
 internal fun LiveRatchetControls(
@@ -69,6 +68,8 @@ internal fun LiveRatchetControls(
     onRandomChange: (Boolean) -> Unit,
     playhead: SequencerPlayhead,
     onArmedChange: (Boolean) -> Unit,
+    ratchetWidth: Dp,
+    randomWidth: Dp,
     modifier: Modifier = Modifier
 ) {
     val name = ChannelName.entries[voice].name
@@ -81,7 +82,15 @@ internal fun LiveRatchetControls(
                 }
             }
         ) {
-            LiveLaneSwitch("RACH", "$name Ratchet", armed, onArmedChange, Modifier.weight(1f), latched, onLatch) {
+            LiveLaneSwitch(
+                "RACH",
+                "$name Ratchet",
+                armed,
+                onArmedChange,
+                Modifier.width(ratchetWidth),
+                latched,
+                onLatch
+            ) {
                 playhead.ratchetGlow[voice].floatValue * .55f
             }
         }
@@ -91,7 +100,7 @@ internal fun LiveRatchetControls(
             "$name Random",
             randomArmed,
             onRandomChange,
-            Modifier.weight(1f),
+            Modifier.width(randomWidth),
             temporary = randomHeld
         ) { 0f }
     }
@@ -101,6 +110,7 @@ internal fun LiveRatchetControls(
 internal fun LiveDivisionKnob(
     voice: Int,
     rate: Int,
+    meter: LiveKnobMeterState,
     presetKey: PresetKey,
     onRate: (Int, Int) -> Unit,
     modifier: Modifier = Modifier
@@ -109,7 +119,10 @@ internal fun LiveDivisionKnob(
     val position = ratchetDivisions.indexOfFirst { it.first == rate }
     val label = ratchetDivisions[position].second
     val currentPosition by rememberUpdatedState(position)
-    val changeRate by rememberUpdatedState<(Int) -> Unit> { next -> onRate(voice, ratchetDivisions[next].first) }
+    val changeRate by rememberUpdatedState<(Int) -> Unit> { next ->
+        meter.level = next.toFloat() / ratchetDivisions.lastIndex
+        onRate(voice, ratchetDivisions[next].first)
+    }
     LiveLabeledKnob(
         label,
         position.toFloat() / ratchetDivisions.lastIndex,
@@ -131,11 +144,12 @@ internal fun LiveDivisionKnob(
                 }
             }
             .pointerInput(voice, presetKey) {
-                val distancePerPosition = divisionDragRange.toPx() / ratchetDivisions.lastIndex
+                val distancePerPosition = mixerKnobDragRange.toPx() / ratchetDivisions.lastIndex
                 awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
                     var previous = currentPosition
+                    meter.start(previous.toFloat() / ratchetDivisions.lastIndex)
                     var dragPosition = previous.toFloat()
                     do {
                         val event = awaitPointerEvent()
@@ -169,7 +183,7 @@ internal fun LiveLabeledKnob(
             value,
             knobColor,
             colors.surface,
-            Modifier.weight(1f).aspectRatio(1f, matchHeightConstraintsFirst = true)
+            Modifier.weight(1f).width(20.2.dp)
         )
         BasicText(
             label,
@@ -180,7 +194,7 @@ internal fun LiveLabeledKnob(
                 fontWeight = FontWeight.SemiBold,
                 lineHeight = 11.sp
             ),
-            autoSize = if (fitValue) TextAutoSize.StepBased(1.sp, 10.sp, .25.sp) else null,
+            autoSize = TextAutoSize.StepBased(if (fitValue) 1.sp else 5.sp, 10.sp, .25.sp),
             softWrap = false,
             maxLines = 1
         )
@@ -191,6 +205,7 @@ internal fun LiveLabeledKnob(
 internal fun LiveSendKnob(
     label: String,
     bypassed: Boolean,
+    meter: LiveKnobMeterState,
     voice: Int,
     presetKey: PresetKey,
     value: Float,
@@ -199,7 +214,10 @@ internal fun LiveSendKnob(
     modifier: Modifier = Modifier
 ) {
     val currentValue by rememberUpdatedState(value)
-    val change by rememberUpdatedState(onChange)
+    val change by rememberUpdatedState<(Float) -> Unit> { next ->
+        meter.level = next
+        onChange(next)
+    }
     val open by rememberUpdatedState(onOpen)
     LiveLabeledKnob(
         if (bypassed) "$label off" else label,
@@ -229,6 +247,7 @@ internal fun LiveSendKnob(
                 val insideRow = down.position.y >= 0f && down.position.y < size.height
                 if (!insideColumn || !insideRow) return@awaitEachGesture
                 down.consume()
+                meter.start(currentValue)
                 var dragStart: PointerInputChange? = null
                 val finished = withTimeoutOrNull(SEND_MENU_HOLD_MILLIS) {
                     while (true) {
@@ -261,7 +280,7 @@ internal fun LiveSendKnob(
                     finger = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                 }
             }
-        }.padding(vertical = 1.dp),
+        },
         fitValue = bypassed
     )
 }
@@ -281,7 +300,7 @@ private fun LiveLaneSwitch(
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.small
     Box(
-        modifier.fillMaxHeight(.9f).clip(shape)
+        modifier.fillMaxHeight().clip(shape)
             .drawBehind {
                 val face = if (latched) {
                     Color(0xFFD54C43)
@@ -315,16 +334,22 @@ private fun LiveLaneSwitch(
             .padding(2.dp),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(
-            label,
-            style = LocalTextStyle.current.copy(
-                color = if (armed) colors.onPrimary else colors.onSurface,
-                fontWeight = if (armed) FontWeight.Bold else FontWeight.Normal,
-                lineHeight = 1.em
-            ),
-            autoSize = TextAutoSize.StepBased(minFontSize = 1.sp, maxFontSize = 10.sp, stepSize = .25.sp),
-            softWrap = false,
-            maxLines = 1
-        )
+        LiveSwitchLabel(label, armed)
     }
+}
+
+@Composable
+internal fun LiveSwitchLabel(label: String, armed: Boolean, ink: Color? = null) {
+    val colors = MaterialTheme.colorScheme
+    BasicText(
+        label,
+        style = LocalTextStyle.current.copy(
+            color = ink ?: if (armed) colors.onPrimary else colors.onSurface,
+            fontWeight = if (armed) FontWeight.Bold else FontWeight.Normal,
+            lineHeight = 1.em
+        ),
+        autoSize = TextAutoSize.StepBased(minFontSize = 1.sp, maxFontSize = 10.sp, stepSize = .25.sp),
+        softWrap = false,
+        maxLines = 1
+    )
 }

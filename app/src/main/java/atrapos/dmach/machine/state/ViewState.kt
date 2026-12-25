@@ -45,6 +45,8 @@ data class ViewState(
     val settings: Settings = Settings(),
     val settingsReady: Boolean = false,
     val sequenceId: Int = 0,
+    // Recall and history restores replace the editor, unlike individual parameter changes.
+    val patchGeneration: Int = 0,
     val armedTarget: ArmedStep? = null,
     val clipboardReady: Boolean = false,
     val transportRequested: Boolean = false,

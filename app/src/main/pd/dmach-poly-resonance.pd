@@ -5,6 +5,8 @@
 #X obj 160 140 t f f;
 #X obj 20 190 dmach-resonance \$1;
 #X obj 160 240 s \$1-mode;
+#X obj 340 20 r syn-shared;
+#X connect 6 0 1 0;
 #X connect 0 0 1 0;
 #X connect 1 0 4 0;
 #X connect 1 1 2 0;

@@ -10,9 +10,11 @@ import atrapos.dmach.data.SharedLfo
 import atrapos.dmach.data.Steps
 import atrapos.dmach.data.Swing
 import atrapos.dmach.data.Tempo
+import atrapos.dmach.playback.PlayTarget
 import atrapos.dmach.settings.BooleanSetting
 import atrapos.dmach.settings.Settings
 import atrapos.dmach.settings.ThemeChoice
+import atrapos.dmach.util.StartupDiagnostics
 import kotlinx.collections.immutable.PersistentList
 
 sealed class Action
@@ -51,7 +53,15 @@ data object ResumeAction : Action()
 
 data object PlaybackAction : Action()
 
-data object PlayPauseAction : Action()
+internal class TransportAction(
+    val target: PlayTarget?,
+    override val attempt: StartupDiagnostics.PlayAttempt?
+) : Action(),
+    StartupDiagnostics.Traced
+
+internal class PlaybackStartedAction(
+    val target: PlayTarget
+) : Action()
 
 data object SettingsAction : Action()
 

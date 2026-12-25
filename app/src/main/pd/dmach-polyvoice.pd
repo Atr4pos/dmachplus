@@ -122,6 +122,10 @@
 #X obj 900 850 sel 0;
 #X msg 1040 850 clear;
 #X text 20 900 On wake apply FLT2 and gain immediately. Clear high-pass history only for muted wakes.;
+#X obj 20 940 r syn-osc;
+#X obj 200 940 r syn-filter;
+#X connect 86 0 5 0;
+#X connect 87 0 7 0;
 #X connect 0 0 1 0;
 #X connect 1 0 2 0;
 #X connect 2 0 3 0;
